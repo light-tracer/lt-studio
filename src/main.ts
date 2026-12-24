@@ -150,7 +150,7 @@ app.whenReady().then(async () => {
     const dir = path.startsWith('uploads/') ? work : /^(media|static)\//.test(path) ? sample : root;
     const file = resolve(dir, path);
     if (
-      !file.startsWith(dir.replace(/\/$/, '') + sep) ||
+      !file.startsWith(join(dir, sep)) ||
       !/^(uploads\/|static\/|media\/|src\/index.html$|src\/ui.css$|dist\/editor.js$|node_modules\/@fontsource[^/]*\/[^/]+\/files\/[^/]+\.woff2$)/.test(
         path,
       )
