@@ -1,0 +1,40 @@
+{
+  "name": "lt-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc && esbuild src/preload.ts --bundle --platform=node --external:electron --outfile=dist/preload.cjs && esbuild src/editor.ts --bundle --platform=browser --outfile=dist/editor.js",
+    "start": "npm run build && electron .",
+    "mcp": "node dist/mcp.js",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "test:django": "npm run build && node tests/django.mjs",
+    "build:mcp": "esbuild src/mcp.ts --bundle --platform=node --format=cjs --target=node22 --define:import.meta.url=undefined --outfile=dist/lt-studio-mcp.cjs",
+    "package": "npm run build && npm run build:mcp && electron-builder --config electron-builder.cjs --win --x64 --publish never"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource/urbanist": "^5.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "diff": "^10.0.1",
+    "electron-updater": "6.8.11",
+    "entities": "^9.0.0",
+    "highlight.js": "^11.13.0",
+    "lucide": "^1.96.0",
+    "parse5": "^8.1.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "electron": "^45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.28.2",
+    "js-yaml": "4.3.3",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3"
+  },
+  "description": "Desktop editor for the Light Tracer blog",
+  "author": "Light Tracer"
+}

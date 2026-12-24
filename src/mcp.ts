@@ -1,0 +1,218 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { createConnection, type Socket } from 'node:net';
+import { createInterface } from 'node:readline';
+import { z } from 'zod';
+import { socketFor } from './paths.js';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Request } from './bridge.js';
+
+const socketPath = socketFor(
+  resolve(process.env.LT_STUDIO_HOME || fileURLToPath(new URL('../.studio', import.meta.url))),
+);
+const server = new McpServer({ name: 'lt-studio', version: '0.1.0' });
+type Reply = { error?: string; data?: { png?: string; [key: string]: unknown } };
+let client: Socket | undefined;
+let waiting: ((value: Reply) => void) | undefined;
+function connect() {
+  const socket = createConnection(socketPath);
+  client = socket;
+  const lines = createInterface({ input: socket });
+  lines.on('line', (line) => {
+    if (client === socket) {
+      waiting?.(JSON.parse(line));
+      waiting = undefined;
+    }
+  });
+  lines.on('error', () => socket.destroy());
+  socket.on('error', () => socket.destroy());
+  socket.on('close', () => {
+    if (client !== socket) return;
+    client = undefined;
+    waiting?.({ error: 'Open LT Studio, then retry.' });
+    waiting = undefined;
+  });
+  return socket;
+}
+let queue = Promise.resolve();
+function call(req: Request) {
+  const answer = queue.then(
+    () =>
+      new Promise<Reply>((resolve) => {
+        waiting = resolve;
+        const socket = client && !client.destroyed ? client : connect();
+        socket.write(JSON.stringify(req) + '\n');
+      }),
+  );
+  queue = answer.then(() => {});
+  return answer.then(({ data, error }) => {
+    if (error || !data)
+      return { isError: true, content: [{ type: 'text' as const, text: error || 'Empty response' }] };
+    const { png, ...info } = data;
+    return {
+      content: [
+        { type: 'text' as const, text: JSON.stringify(info) },
+        ...(png ? [{ type: 'image' as const, mimeType: 'image/png', data: png }] : []),
+      ],
+    };
+  });
+}
+const target = {
+  node: z.string().optional().describe('Stable only for this generation, e.g. e14'),
+  selector: z.string().optional().describe('Unique CSS selector within .blog-content'),
+};
+server.registerTool(
+  'page_read',
+  {
+    description:
+      'Read the open document generation, human selection, outline and asset counts. Use format html for exact source, or css for style blocks. Optional target scopes the source.',
+    inputSchema: { ...target, format: z.enum(['outline', 'html', 'css']).default('outline') },
+  },
+  (args) => call({ name: 'read', ...args }),
+);
+server.registerTool(
+  'dom_inspect',
+  {
+    description:
+      'Measure a source element in the live Chromium preview. Returns source, text indexes, children, ancestor handles, box, computed styles and matched CSS. Defaults to human selection or h1.',
+    inputSchema: { ...target, properties: z.array(z.string()).optional() },
+  },
+  (args) => call({ name: 'inspect', ...args }),
+);
+const node = z.string().min(1);
+const operation = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('replaceDocument'), html: z.string() }),
+  z.object({ op: z.literal('appendCSS'), css: z.string() }),
+  z.object({ op: z.enum(['before', 'after', 'replace', 'prepend', 'append']), node, html: z.string() }),
+  z.object({ op: z.literal('setAttribute'), node, name: z.string(), value: z.string().nullable() }),
+  z.object({ op: z.literal('setText'), node, index: z.number().int().nonnegative(), text: z.string() }),
+]);
+server.registerTool(
+  'page_apply',
+  {
+    description:
+      'Apply raw HTML/CSS or source-range operations atomically, autosave locally as a single undo step. Use empty replace to delete a node. Read again after changes. Keep {{ buttons_cta }} markers. Scripts are stored but inert.',
+    inputSchema: {
+      generation: z.number().int(),
+      label: z.string().min(1).max(160),
+      operations: z.array(operation).min(1),
+    },
+  },
+  (args) => call({ name: 'apply', ...args }),
+);
+server.registerTool(
+  'asset_import',
+  {
+    description: 'Copy a local raster image into the project and return its URL and dimensions.',
+    inputSchema: { path: z.string() },
+  },
+  (args) => call({ name: 'import', ...args }),
+);
+server.registerTool(
+  'image_replace',
+  {
+    description:
+      'Replace a selected or targeted img, including responsive attributes and linked full-size original. Keeps alt.',
+    inputSchema: { ...target, generation: z.number().int(), path: z.string() },
+  },
+  (args) => call({ name: 'replaceImage', ...args }),
+);
+server.registerTool(
+  'page_check',
+  {
+    description:
+      'Capture the visible article viewport as PNG, list broken images and horizontal overflow. Optional width in CSS px and target to scroll to (changes visible preview).',
+    inputSchema: { ...target, width: z.number().int().min(320).max(1920).optional() },
+  },
+  (args) => call({ name: 'check', ...args }),
+);
+server.registerTool(
+  'page_diff',
+  {
+    description:
+      'Return a unified diff from the original sample, edit history and custom JavaScript added or removed by MCP.',
+    inputSchema: {},
+  },
+  () => call({ name: 'diff' }),
+);
+const revision = { generation: z.number().int(), articleId: z.number().int() };
+const revisionNumber = z.number().int().nonnegative();
+const articleId = revision.articleId.describe('Open server article ID from page_read.server.id');
+server.registerTool(
+  'page_history',
+  {
+    description:
+      'List server revisions of the open article, newest first, with authors, dates, head and live numbers.',
+    inputSchema: { articleId },
+  },
+  (args) => call({ name: 'history', ...args }),
+);
+server.registerTool(
+  'page_revision',
+  {
+    description:
+      'Read the complete HTML and metadata of one server revision without changing the open document.',
+    inputSchema: { articleId, revision: revisionNumber },
+  },
+  (args) => call({ name: 'revision', ...args }),
+);
+server.registerTool(
+  'page_revision_diff',
+  {
+    description:
+      'Compare two server revisions, from older to newer or in reverse. Returns a unified diff per changed field.',
+    inputSchema: { articleId, from: revisionNumber, to: revisionNumber },
+  },
+  (args) => call({ name: 'revisionDiff', ...args }),
+);
+server.registerTool(
+  'page_restore',
+  {
+    description:
+      'Create a new server draft from an older revision and load it locally. Does not publish. Requires a clean, current document and generation from page_read.',
+    inputSchema: { ...revision, revision: revisionNumber },
+  },
+  (args) => call({ name: 'restore', ...args }),
+);
+server.registerTool(
+  'page_save',
+  {
+    description:
+      'Save the attached article to Django as a working draft. No publication. Use page_read first for generation and server.id.',
+    inputSchema: revision,
+  },
+  (args) => call({ name: 'save', ...args }),
+);
+server.registerTool(
+  'page_conflict',
+  {
+    description: 'Read the base, local and latest remote fields for a draft conflict.',
+    inputSchema: {},
+  },
+  () => call({ name: 'conflict' }),
+);
+const fields = z.object({
+  title: z.string(),
+  tags: z.string(),
+  description: z.string(),
+  meta_title: z.string(),
+  meta_description: z.string(),
+  preview_image: z.string(),
+  contents: z.string(),
+});
+server.registerTool(
+  'page_resolve',
+  {
+    description:
+      'Install merged fields locally against the conflicting server version. Review, then save separately.',
+    inputSchema: { ...revision, fields },
+  },
+  (args) => call({ name: 'resolve', ...args }),
+);
+connect();
+process.stdin.on('end', () => client?.destroy());
+server.connect(new StdioServerTransport()).catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

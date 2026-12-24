@@ -1,0 +1,11 @@
+/* White page canvas for blog listings, articles and editing tools. */
+:root:has(> body > main.page-content--blog) {
+  --page-background: #fff;
+}
+
+/* Publication date between the breadcrumb and the article. */
+.blog-post-date {
+  margin: 0 0 0.5rem;
+  color: var(--pico-muted-color, #6b7280);
+  font-size: 0.9rem;
+}

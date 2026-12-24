@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.studio/
+.DS_Store
+*.log
+release/
+*.p12
+*.pfx
+*.p8
+.env
+.env.*
+*.pem
+*.key
+*.bundle
+sample/article.html
+sample/media/
+docs/studio.png

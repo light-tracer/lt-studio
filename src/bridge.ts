@@ -1,0 +1,47 @@
+import type { UpdateState } from './updates.js';
+import type { Asset, History, Operation } from './document.js';
+export interface Request {
+  name: string;
+  fields?: import('./remote.js').Fields;
+  articleId?: number;
+  revision?: number;
+  from?: number;
+  to?: number;
+  selector?: string;
+  node?: string;
+  generation?: number;
+  operations?: Operation[];
+  label?: string;
+  width?: number;
+  properties?: string[];
+  path?: string;
+  format?: string;
+}
+export interface Bootstrap {
+  history: History;
+  cta: string;
+  config: string;
+  mac: boolean;
+  origin: string;
+}
+export interface Bridge {
+  open(): Bootstrap;
+  update(action: 'check' | 'install'): void;
+  onUpdate(callback: (state: UpdateState, version: string) => void): void;
+  remote(command: import('./remote.js').Command): Promise<import('./remote.js').Result>;
+  recall(id: number): History | undefined;
+
+  persist(history: History): void;
+  choose(): Promise<Asset | undefined>;
+  file(file: File): Promise<Asset>;
+  import(path: string): Promise<Asset>;
+  capture(rect: Electron.Rectangle): Promise<string>;
+  listen(callback: (req: Request) => Promise<unknown>): void;
+  connected(callback: (count: number) => void): void;
+  copy(text: string): void;
+}
+declare global {
+  interface Window {
+    studio: Bridge;
+  }
+}

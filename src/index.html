@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>LT Studio</title>
+    <link rel="stylesheet" href="ui.css" />
+    <script defer src="/dist/editor.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <div class="logo"></div>
+        LT Studio
+      </div>
+      <div class="toolbar" id="devices">
+        <button data-width="0" title="Desktop · Fit" class="active"><i data-icon="Monitor"></i></button>
+        <button data-width="768" title="Tablet · 768 px"><i data-icon="Tablet"></i></button>
+        <button data-width="390" title="Mobile · 390 px"><i data-icon="Smartphone"></i></button>
+      </div>
+      <div class="actions">
+        <button id="undo" title="Undo (⌘Z)"><i data-icon="Undo2"></i></button>
+        <button id="redo" title="Redo (⇧⌘Z)"><i data-icon="Redo2"></i></button>
+        <div class="divider"></div>
+        <button id="server">Server</button>
+        <button id="preview"><i data-icon="Eye"></i>Preview</button>
+        <button id="panel" title="Toggle sidebar"><i data-icon="PanelRight"></i></button>
+      </div>
+    </header>
+    <main>
+      <section>
+        <div id="canvas">
+          <div id="paper"><iframe title="Article" sandbox="allow-same-origin"></iframe></div>
+        </div>
+        <footer>
+          <span id="status"></span><span id="crumbs"></span><span id="size"></span
+          ><button id="update" hidden></button>
+        </footer>
+      </section>
+      <aside>
+        <nav>
+          <button data-tab="Outline" class="active">Outline</button>
+          <button data-tab="Inspect">Inspect</button>
+          <button data-tab="Code">Code<span id="badge"></span></button>
+          <button data-tab="History">History</button>
+        </nav>
+        <div id="sidebar"></div>
+        <button id="connect">
+          <i data-icon="Cable"></i><span id="connection">Connect MCP</span
+          ><i data-icon="ChevronRight"></i>
+        </button>
+      </aside>
+    </main>
+    <div id="format" hidden>
+      <div id="format-actions" role="toolbar" aria-label="Format text">
+        <button data-format="strong" aria-label="Bold"><i data-icon="Bold"></i></button>
+        <button data-format="em" aria-label="Italic"><i data-icon="Italic"></i></button>
+        <button data-format="a" aria-label="Link"><i data-icon="Link2"></i></button>
+        <button id="unlink" title="Unlink"><i data-icon="Unlink"></i></button>
+        <button data-format="code" aria-label="Inline code"><i data-icon="Code"></i></button>
+        <button id="clear" title="Clear formatting"><i data-icon="RemoveFormatting"></i></button>
+      </div>
+      <form id="link-form" hidden>
+        <input
+          id="link-address"
+          aria-label="Link address"
+          required
+          placeholder="https://… or #section"
+        />
+        <button type="submit" title="Apply link"><i data-icon="Check"></i></button>
+        <button type="button" id="cancel-link" title="Cancel"><i data-icon="X"></i></button>
+      </form>
+    </div>
+    <dialog>
+      <div class="row">
+        <h2>Connect an agent</h2>
+        <button id="close" title="Close"><i data-icon="X"></i></button>
+      </div>
+      <p>Keep this window open. Add LT Studio as a local stdio server in your agent’s MCP settings.</p>
+      <div class="row">
+        <strong>Codex CLI</strong><button class="copy" data-copy="cli">Copy command</button>
+      </div>
+      <pre id="cli"></pre>
+      <div class="row">
+        <strong>JSON configuration</strong><button class="copy" data-copy="config">Copy JSON</button>
+      </div>
+      <pre id="config"></pre>
+      <p>
+        Start with <b>page_read</b> to see the current selection. Each agent change is saved locally and
+        can be undone.
+      </p>
+    </dialog>
+    <dialog id="script-view">
+      <div class="row">
+        <h2 id="script-title"></h2>
+        <form method="dialog">
+          <button title="Close"><i data-icon="X"></i></button>
+        </form>
+      </div>
+      <pre id="script-source"></pre>
+    </dialog>
+    <dialog id="image-view" aria-labelledby="image-title" closedby="any">
+      <div class="row">
+        <strong id="image-title"></strong>
+        <button id="image-zoom" hidden>100%</button>
+        <form method="dialog">
+          <button title="Close" aria-label="Close image"><i data-icon="X"></i></button>
+        </form>
+      </div>
+      <div class="image-stage">
+        <img alt="" hidden />
+        <p hidden>Could not load the original image.</p>
+      </div>
+    </dialog>
+    <dialog id="changes">
+      <div class="row">
+        <h2>Changes from original</h2>
+        <button id="close-diff" title="Close"><i data-icon="X"></i></button>
+      </div>
+      <pre id="patch"></pre>
+    </dialog>
+    <dialog id="server-dialog">
+      <button id="server-close" title="Close"><i data-icon="X"></i></button>
+      <div id="workspace"></div>
+      <p id="server-error" role="alert"></p>
+    </dialog>
+    <div id="toast" hidden></div>
+  </body>
+</html>
