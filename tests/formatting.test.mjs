@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { launchStudio } from './launch.mjs';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
@@ -145,5 +146,60 @@ test('selection toolbar, shortcuts and nested link controls work in Chromium', a
   } finally {
     await app.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bold, undo and redo keep the article at the same scroll position throughout the edit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lt-scroll-'));
+  const image = prepareEditor(
+    dir,
+    '<h1>Long article</h1><div style="height:3000px"></div>' +
+      '<p id="target">Selected text</p><div style="height:3000px"></div>' +
+      '<img src="/media/slow.png">',
+  );
+  const png = readFileSync(image);
+  const server = createServer((_, res) => {
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+    setTimeout(() => res.end(png), 350);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  let app;
+  try {
+    app = await launchStudio({
+      ...process.env,
+      LT_STUDIO_HOME: dir,
+      LT_STUDIO_URL: 'http://127.0.0.1:' + server.address().port,
+    });
+    const page = await app.firstWindow();
+    page.setDefaultTimeout(5000);
+    await page.locator('.heading').first().waitFor();
+    const start = await page.evaluate(() => {
+      const frame = document.querySelector('iframe');
+      const target = frame.contentDocument.querySelector('#target');
+      target.scrollIntoView({ block: 'center' });
+      frame.contentWindow.focus();
+      frame.contentWindow.getSelection().selectAllChildren(target);
+      window.positions = new Set();
+      window.tracker = setInterval(() => window.positions.add(frame.contentWindow.scrollY), 16);
+      return frame.contentWindow.scrollY;
+    });
+    assert.ok(start > 1000);
+    await page.click('[data-format="strong"]');
+    await page.locator('#undo:enabled').waitFor();
+    await page.frameLocator('iframe').locator('#target strong').waitFor();
+    await page.click('#undo');
+    await page.locator('#redo:enabled').waitFor();
+    await page.click('#redo');
+    await page.locator('#undo:enabled').waitFor();
+    const positions = await page.evaluate(() => {
+      clearInterval(window.tracker);
+      window.positions.add(document.querySelector('iframe').contentWindow.scrollY);
+      return [...window.positions];
+    });
+    assert.deepEqual(positions, [start]);
+  } finally {
+    await app?.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
