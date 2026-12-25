@@ -67,5 +67,6 @@ try {
   await run(true);
   console.log('Packaged LT Studio + MCP + local persistence OK');
 } finally {
-  rmSync(dir, { recursive: true, force: true });
+  // Electron's child processes can briefly hold profile files open on Windows.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 }
