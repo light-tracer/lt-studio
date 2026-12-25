@@ -133,7 +133,7 @@ function history(next: History, reload = true) {
   article = new Article(current(h));
   if (reload) {
     selection = '';
-    void render();
+    void render(true);
   } else {
     updateBar();
     draw();
@@ -472,36 +472,42 @@ body.edit :is(${blocks}) a[data-lt-node], body.edit :is(${blocks}) a[data-lt-nod
 body.edit :is(pre,code){cursor:default}
 `;
 let paint: Promise<void>;
-function render() {
-  return (paint = paintFrame());
+function render(reuseDocument = false) {
+  return (paint = paintFrame(reuseDocument));
 }
-async function paintFrame() {
+async function paintFrame(reuseDocument: boolean) {
   const old = frame.contentDocument;
-  const y = old?.documentElement.scrollTop || 0;
+  const { scrollX, scrollY } = frame.contentWindow!;
   const checked = Array.from(old?.querySelectorAll('input:checked') || []).map((el) => el.id);
   dismiss();
   loading = true;
   button('#undo').disabled = button('#redo').disabled = true;
-  const loaded = new Promise<void>((resolve) => (frame.onload = () => resolve()));
-  frame.srcdoc =
-    '<!doctype html><html data-theme="light"><head><meta charset="utf-8">' +
-    styles +
-    '<style>' +
-    faces +
-    hints +
-    '</style></head><body class="page-whole ' +
-    (preview ? '' : 'edit') +
-    '"><main class="container page-content page-content--blog"><section class="blog-content">' +
-    article.render(boot.cta) +
-    '</section></main></body></html>';
-  await loaded;
+  const html = article.render(boot.cta);
+  if (reuseDocument) {
+    // Navigating the iframe shows the top of the article until every eager image loads.
+    content().innerHTML = html;
+  } else {
+    const loaded = new Promise<void>((resolve) => (frame.onload = () => resolve()));
+    frame.srcdoc =
+      '<!doctype html><html data-theme="light"><head><meta charset="utf-8">' +
+      styles +
+      '<style>' +
+      faces +
+      hints +
+      '</style></head><body class="page-whole ' +
+      (preview ? '' : 'edit') +
+      '"><main class="container page-content page-content--blog"><section class="blog-content">' +
+      html +
+      '</section></main></body></html>';
+    await loaded;
+    bind();
+  }
   for (const id of checked) {
     const radio = doc().getElementById(id) as HTMLInputElement | null;
     if (radio?.type === 'radio') radio.checked = true;
   }
-  bind();
-  await doc().fonts.ready;
-  frame.contentWindow!.scrollTo(0, y);
+  if (!reuseDocument) await doc().fonts.ready;
+  frame.contentWindow!.scrollTo(scrollX, scrollY);
   loading = false;
   updateBar();
   draw();
