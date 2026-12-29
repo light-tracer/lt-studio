@@ -7,6 +7,8 @@ export type Fields = {
   preview_image: string;
   contents: string;
 };
+export type Metadata = Omit<Fields, 'contents'>;
+export type MetadataPatch = Partial<Metadata>;
 export type Summary = {
   id: number;
   slug: string;

@@ -155,6 +155,7 @@ codex mcp add lt-studio -- node "$PWD/dist/mcp.js"
 | `asset_import` | Импорт локального файла по абсолютному пути, URL и размеры |
 | `image_replace` | Замена картинки по `path`, `generation` и целевому узлу |
 | `page_check` | PNG видимой области, переполнение, битые картинки и пустые alt. `width` меняет ширину окна статьи, `selector` или `node` прокручивает к элементу |
+| `page_metadata` | Локально обновить поля карточки и SEO (`title`, `tags`, `description`, `meta_title`, `meta_description`, `preview_image`) открытой серверной статьи. Для отправки на сервер вызовите `page_save` |
 | `page_save` | Сохранить только рабочую ревизию выбранной статьи. Нужны `articleId` из `page_read.server.id` и актуальная `generation` |
 | `page_history` | По `articleId` из `page_read.server.id` получить серверную историю, `head` и `live` открытой статьи |
 | `page_revision` | Прочитать снимок с полями и HTML по `articleId` и номеру `revision` |

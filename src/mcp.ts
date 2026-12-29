@@ -175,6 +175,24 @@ server.registerTool(
   },
   (args) => call({ name: 'restore', ...args }),
 );
+const metadataFields = {
+  title: z.string(),
+  tags: z.string(),
+  description: z.string(),
+  meta_title: z.string(),
+  meta_description: z.string(),
+  preview_image: z.string(),
+};
+const metadataPatch = z.object(metadataFields).partial();
+server.registerTool(
+  'page_metadata',
+  {
+    description:
+      'Update local metadata fields (title, tags, description, meta_title, meta_description, preview_image) of the open server article without saving to Django. Follow with page_save to upload a new draft revision.',
+    inputSchema: { ...revision, metadata: metadataPatch },
+  },
+  (args) => call({ name: 'metadata', ...args }),
+);
 server.registerTool(
   'page_save',
   {
@@ -192,15 +210,7 @@ server.registerTool(
   },
   () => call({ name: 'conflict' }),
 );
-const fields = z.object({
-  title: z.string(),
-  tags: z.string(),
-  description: z.string(),
-  meta_title: z.string(),
-  meta_description: z.string(),
-  preview_image: z.string(),
-  contents: z.string(),
-});
+const fields = z.object({ ...metadataFields, contents: z.string() });
 server.registerTool(
   'page_resolve',
   {

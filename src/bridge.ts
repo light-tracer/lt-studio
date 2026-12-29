@@ -3,6 +3,7 @@ import type { Asset, History, Operation } from './document.js';
 export interface Request {
   name: string;
   fields?: import('./remote.js').Fields;
+  metadata?: import('./remote.js').MetadataPatch;
   articleId?: number;
   revision?: number;
   from?: number;

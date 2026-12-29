@@ -10,6 +10,7 @@ import {
   info,
   conflict,
   resolveConflict,
+  updateMetadata,
   saveDraft,
   serverHistory,
   readRevision,
@@ -843,9 +844,23 @@ async function serve(req: Request) {
     if (req.name === 'check') return { ...meta, ...(await check(req)) };
     if (generation !== req.generation)
       throw Error('Stale generation, current ' + generation + '. Read again.');
-    if (req.name === 'save' || req.name === 'resolve' || req.name === 'restore') {
+    if (
+      req.name === 'save' ||
+      req.name === 'resolve' ||
+      req.name === 'restore' ||
+      req.name === 'metadata'
+    ) {
       if (!h.remote || req.articleId !== h.remote.base.id) throw Error('Wrong server article');
-      if (req.name === 'save') return await saveDraft(h);
+      if (req.name === 'metadata') {
+        const result = await updateMetadata(h, req.metadata!);
+        if (result.changed) notify('MCP · Updated ' + result.updated.join(', '));
+        return result;
+      }
+      if (req.name === 'save') {
+        const result = await saveDraft(h);
+        notify('MCP · Saved draft r' + result.server!.head);
+        return result;
+      }
       if (req.name === 'restore') {
         const result = await restoreDraft(h, req.revision!, 'MCP');
         notify('MCP · Restored r' + req.revision + ' as draft r' + result.server!.head);

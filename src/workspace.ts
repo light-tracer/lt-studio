@@ -1,6 +1,6 @@
 import { setServerPreview } from './image-view.js';
 import { current, initial, commit, type History } from './document.js';
-import type { Fields, Library, Version, Command, Snapshot } from './remote.js';
+import type { Fields, Metadata, MetadataPatch, Library, Version, Command, Snapshot } from './remote.js';
 import { createPatch, formatPatch, structuredPatch } from 'diff';
 
 const api = window.studio;
@@ -185,6 +185,40 @@ export async function restoreDraft(h: History, number: number, actor: 'You' | 'M
   );
   await install(adapt(next, saved));
   return { generation: get().generation, server: info(get()), restoredFrom: number };
+}
+const metadataKeys: (keyof Metadata)[] = [
+  'title',
+  'tags',
+  'description',
+  'meta_title',
+  'meta_description',
+  'preview_image',
+];
+
+export async function updateMetadata(h: History, patch: MetadataPatch) {
+  const r = attached(h);
+  if (r.conflict) throw Error('Resolve the conflict first.');
+  const nextFields: Fields = { ...r.fields };
+  let provided = false;
+  const updated: (keyof Metadata)[] = [];
+  for (const key of metadataKeys) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    provided = true;
+    if (key === 'title' && !value.trim()) throw Error('Title is required.');
+    if (value !== nextFields[key]) {
+      nextFields[key] = value;
+      updated.push(key);
+    }
+  }
+  if (!provided) throw Error('Provide at least one metadata field.');
+  if (updated.length) await install({ ...h, remote: { ...r, fields: nextFields } }, false);
+  return {
+    generation: get().generation,
+    changed: updated.length > 0,
+    updated,
+    server: info(get()),
+  };
 }
 export async function saveDraft(h: History) {
   const r = attached(h);

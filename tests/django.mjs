@@ -182,6 +182,47 @@ try {
   assert.equal((await call('page_check', { width: 390 })).broken.length, 0);
   const assetPath = saved.html.match(/src="([^"]+)"/)[1];
   assert.equal((await http.get(url + assetPath)).status(), 404);
+  await assert.rejects(
+    call('page_metadata', { articleId: fresh.server.id, generation: saved.generation, metadata: {} }),
+    /at least one metadata field/,
+  );
+  await assert.rejects(
+    call('page_metadata', {
+      articleId: fresh.server.id,
+      generation: saved.generation,
+      metadata: { title: '   ' },
+    }),
+    /Title is required/,
+  );
+  const metaUpdated = await call('page_metadata', {
+    articleId: fresh.server.id,
+    generation: saved.generation,
+    metadata: {
+      meta_title: 'Fresh post SEO title',
+      meta_description: 'Concise SEO description updated via MCP.',
+    },
+  });
+  assert.equal(metaUpdated.changed, true);
+  assert.deepEqual(metaUpdated.updated.sort(), ['meta_description', 'meta_title']);
+  assert.equal(metaUpdated.server.dirty, true);
+  assert.equal(metaUpdated.server.metadata.meta_description, 'Concise SEO description updated via MCP.');
+  const metaNoop = await call('page_metadata', {
+    articleId: fresh.server.id,
+    generation: metaUpdated.generation,
+    metadata: { meta_description: 'Concise SEO description updated via MCP.' },
+  });
+  assert.equal(metaNoop.changed, false);
+  assert.equal(metaNoop.generation, metaUpdated.generation);
+  const metaSaved = await call('page_save', {
+    articleId: fresh.server.id,
+    generation: metaUpdated.generation,
+  });
+  assert.equal(metaSaved.server.head, 4);
+  assert.equal(metaSaved.server.dirty, false);
+  assert.equal(metaSaved.server.metadata.meta_title, 'Fresh post SEO title');
+  assert.equal(metaSaved.server.metadata.meta_description, 'Concise SEO description updated via MCP.');
+  const metaRev = await call('page_revision', { articleId: fresh.server.id, revision: 4 });
+  assert.equal(metaRev.fields.meta_description, 'Concise SEO description updated via MCP.');
   await page.click('#server');
   await click('All articles');
   await page.locator('.articles button').filter({ hasText: 'Studio workspace' }).click();
