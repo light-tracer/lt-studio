@@ -17,6 +17,9 @@ export interface Request {
   properties?: string[];
   path?: string;
   format?: string;
+  version?: number;
+  key?: string;
+  galleryOperations?: import('./gallery.js').GalleryOperation<{ path: string }>[];
 }
 export interface Bootstrap {
   history: History;
@@ -31,6 +34,9 @@ export interface Bridge {
   onUpdate(callback: (state: UpdateState, version: string) => void): void;
   remote(command: import('./remote.js').Command): Promise<import('./remote.js').Result>;
   recall(id: number): History | undefined;
+  loadGallery(): import('./remote.js').GalleryDraft | null;
+  storeGallery(draft: import('./remote.js').GalleryDraft): void;
+  chooseImages(): Promise<(Asset & { name: string })[]>;
 
   persist(history: History): void;
   choose(): Promise<Asset | undefined>;

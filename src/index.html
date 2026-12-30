@@ -10,20 +10,34 @@
     <header>
       <div class="brand">
         <div class="logo"></div>
-        LT Studio
+        <span>LT Studio</span>
+        <button id="articles" aria-haspopup="dialog">
+          <i data-icon="FileText"></i><span id="article-name"></span><i data-icon="ChevronDown"></i>
+        </button>
       </div>
-      <div class="toolbar" id="devices">
+      <div class="toolbar" id="devices" role="group" aria-label="Page width and mode">
         <button data-width="0" title="Desktop · Fit" class="active"><i data-icon="Monitor"></i></button>
         <button data-width="768" title="Tablet · 768 px"><i data-icon="Tablet"></i></button>
         <button data-width="390" title="Mobile · 390 px"><i data-icon="Smartphone"></i></button>
+        <div class="divider"></div>
+        <button id="read" title="Reading mode · turns editing off" aria-pressed="false">
+          <i data-icon="BookOpen"></i>
+        </button>
       </div>
       <div class="actions">
-        <button id="undo" title="Undo (⌘Z)"><i data-icon="Undo2"></i></button>
-        <button id="redo" title="Redo (⇧⌘Z)"><i data-icon="Redo2"></i></button>
+        <button id="undo" title="Undo"><i data-icon="Undo2"></i></button>
+        <button id="redo" title="Redo"><i data-icon="Redo2"></i></button>
         <div class="divider"></div>
-        <button id="server">Server</button>
-        <button id="preview"><i data-icon="Eye"></i>Preview</button>
-        <button id="panel" title="Toggle sidebar"><i data-icon="PanelRight"></i></button>
+        <button id="gallery" title="Homepage gallery" aria-label="Homepage gallery">
+          <i data-icon="Images"></i><span>Gallery</span>
+        </button>
+        <button id="save">Save draft</button>
+        <button id="publish" aria-haspopup="dialog">
+          <span class="full">Preview &amp; publish…</span><span class="short">Publish…</span>
+        </button>
+        <button id="panel" title="Toggle sidebar" aria-expanded="true">
+          <i data-icon="PanelRight"></i>
+        </button>
       </div>
     </header>
     <main>
@@ -37,13 +51,16 @@
         </footer>
       </section>
       <aside>
-        <nav>
-          <button data-tab="Outline" class="active">Outline</button>
-          <button data-tab="Inspect">Inspect</button>
-          <button data-tab="Code">Code<span id="badge"></span></button>
-          <button data-tab="History">History</button>
+        <nav role="tablist" aria-label="Article tools">
+          <button role="tab" id="tab-outline" aria-controls="sidebar" data-tab="Outline">Outline</button>
+          <button role="tab" id="tab-inspect" aria-controls="sidebar" data-tab="Inspect">Inspect</button>
+          <button role="tab" id="tab-details" aria-controls="sidebar" data-tab="Details">Details</button>
+          <button role="tab" id="tab-code" aria-controls="sidebar" data-tab="Code">
+            Code<span id="badge"></span>
+          </button>
+          <button role="tab" id="tab-history" aria-controls="sidebar" data-tab="History">History</button>
         </nav>
-        <div id="sidebar"></div>
+        <div id="sidebar" role="tabpanel"></div>
         <button id="connect">
           <i data-icon="Cable"></i><span id="connection">Connect MCP</span
           ><i data-icon="ChevronRight"></i>
@@ -70,9 +87,9 @@
         <button type="button" id="cancel-link" title="Cancel"><i data-icon="X"></i></button>
       </form>
     </div>
-    <dialog>
+    <dialog id="agent-dialog" aria-labelledby="agent-title">
       <div class="row">
-        <h2>Connect an agent</h2>
+        <h2 id="agent-title">Connect an agent</h2>
         <button id="close" title="Close"><i data-icon="X"></i></button>
       </div>
       <p>Keep this window open. Add LT Studio as a local stdio server in your agent’s MCP settings.</p>
@@ -89,7 +106,7 @@
         can be undone.
       </p>
     </dialog>
-    <dialog id="script-view">
+    <dialog id="script-view" aria-labelledby="script-title">
       <div class="row">
         <h2 id="script-title"></h2>
         <form method="dialog">
@@ -111,18 +128,68 @@
         <p hidden>Could not load the original image.</p>
       </div>
     </dialog>
-    <dialog id="changes">
+    <dialog id="changes" aria-labelledby="changes-title">
       <div class="row">
-        <h2>Changes from original</h2>
+        <h2 id="changes-title">Changes from original</h2>
         <button id="close-diff" title="Close"><i data-icon="X"></i></button>
       </div>
       <pre id="patch"></pre>
     </dialog>
-    <dialog id="server-dialog">
+    <dialog id="server-dialog" aria-labelledby="server-title">
       <button id="server-close" title="Close"><i data-icon="X"></i></button>
       <div id="workspace"></div>
+      <div id="server-wait" class="row" role="status" hidden>
+        <span></span><button id="server-cancel">Cancel sign-in</button>
+      </div>
       <p id="server-error" role="alert"></p>
     </dialog>
-    <div id="toast" hidden></div>
+    <dialog id="gallery-dialog" aria-labelledby="gallery-title">
+      <div class="row">
+        <div class="gallery-heading">
+          <h2 id="gallery-title">Homepage gallery</h2>
+          <p id="gallery-summary"></p>
+        </div>
+        <button id="gallery-undo" title="Undo" aria-label="Undo gallery change" disabled>
+          <i data-icon="Undo2"></i>
+        </button>
+        <button id="gallery-redo" title="Redo" aria-label="Redo gallery change" disabled>
+          <i data-icon="Redo2"></i>
+        </button>
+        <button id="gallery-add" disabled><i data-icon="ImagePlus"></i>Add images…</button>
+        <button id="gallery-close" title="Close" aria-label="Close gallery">
+          <i data-icon="X"></i>
+        </button>
+      </div>
+      <div id="gallery-gate" hidden></div>
+      <div id="gallery-body" hidden>
+        <ol
+          id="gallery-grid"
+          aria-label="Slides in homepage order. Alt and arrow keys move a slide."
+        ></ol>
+        <div id="gallery-details"></div>
+      </div>
+      <p id="gallery-message" role="status"></p>
+      <div class="row">
+        <span id="gallery-status"></span>
+        <button id="gallery-discard" disabled>Discard draft</button>
+        <button id="gallery-publish" class="primary" disabled>Publish to homepage…</button>
+      </div>
+    </dialog>
+    <dialog
+      id="confirm"
+      role="alertdialog"
+      aria-labelledby="confirm-title"
+      aria-describedby="confirm-text"
+    >
+      <form method="dialog">
+        <h2 id="confirm-title"></h2>
+        <p id="confirm-text"></p>
+        <div class="row">
+          <button id="confirm-cancel" value="cancel">Cancel</button>
+          <button id="confirm-ok" value="ok"></button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" role="status"></div>
   </body>
 </html>

@@ -4,6 +4,8 @@ import { format, marks, unwrap, type Mark, type TextRange } from './inline.js';
 import { elementRange, blocks, readSelection, restoreSelection, enclosing } from './selection.js';
 import { Bold, Italic, Code, Link2, Unlink, RemoveFormatting, Check } from 'lucide';
 import { highlight } from './highlight.js';
+import { serveGallery, setupGallery } from './gallery-view.js';
+import { drawDetails } from './details-view.js';
 import {
   setupServer,
   serverStatus,
@@ -12,6 +14,10 @@ import {
   resolveConflict,
   updateMetadata,
   saveDraft,
+  save,
+  saveState,
+  isSaving,
+  typed,
   serverHistory,
   readRevision,
   compareRevisions,
@@ -19,7 +25,9 @@ import {
 } from './workspace.js';
 import {
   createIcons,
-  Eye,
+  BookOpen,
+  FileText,
+  ChevronDown,
   Undo2,
   Redo2,
   Monitor,
@@ -32,6 +40,8 @@ import {
   createElement,
   CheckCheck,
   PencilLine,
+  Images,
+  ImagePlus,
 } from 'lucide';
 import {
   Article,
@@ -68,9 +78,8 @@ let active:
 let timer = 0;
 function notify(message: string) {
   $('#toast').textContent = message;
-  $('#toast').hidden = false;
   clearTimeout(timer);
-  timer = window.setTimeout(() => ($('#toast').hidden = true), 4200);
+  timer = window.setTimeout(() => ($('#toast').textContent = ''), Math.max(4200, message.length * 70));
 }
 window.addEventListener('unhandledrejection', (e) => notify(String(e.reason)));
 window.addEventListener('error', (e) => notify(e.message));
@@ -80,8 +89,13 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', parent: 
   parent.append(el);
   return el;
 }
-function status(text = 'Saved locally') {
-  $('#status').replaceChildren(createElement(text === 'Saved locally' ? CheckCheck : PencilLine), text);
+function status(editing = '') {
+  const { text, saved } = saveState(h);
+  $('#status').replaceChildren(
+    createElement(saved && !editing ? CheckCheck : PencilLine),
+    editing || (preview ? 'Reading mode · ' : '') + text,
+  );
+  $('#status').classList.toggle('unsaved', !!editing || !saved);
 }
 function updateBar() {
   serverStatus();
@@ -123,8 +137,10 @@ function resize() {
   frame.style.transform = 'scale(' + scale + ')';
   $('#size').textContent =
     w + ' × ' + frame.clientHeight + ' px' + (scale < 1 ? ' · ' + Math.round(scale * 100) + '%' : '');
-  for (const b of document.querySelectorAll<HTMLElement>('[data-width]'))
+  for (const b of document.querySelectorAll<HTMLElement>('[data-width]')) {
     b.classList.toggle('active', Number(b.dataset.width) === width);
+    b.setAttribute('aria-pressed', String(Number(b.dataset.width) === width));
+  }
 }
 new ResizeObserver(resize).observe($('#canvas'));
 function history(next: History, reload = true) {
@@ -144,9 +160,25 @@ function change(ops: Operation[], label: string, reload = true) {
   history(commit(h, h.generation, ops, 'You', label), reload);
 }
 function move(delta: number) {
-  if (loading || busy || document.querySelector('dialog[open]')) return;
+  if (loading || busy || isSaving() || document.querySelector('dialog[open]')) return;
   finish();
-  history(step(h, delta));
+  const before = h;
+  const next = step(h, delta);
+  const visible = current(next) !== current(h);
+  history(next, visible);
+  // A metadata step changes nothing on the page, so say what it did.
+  if (next !== before && !visible)
+    notify(
+      delta < 0
+        ? 'Undone: ' + before.entries[before.cursor].label
+        : 'Redone: ' + next.entries[next.cursor].label,
+    );
+}
+// A focused field blocks agents only while it holds text that is not applied yet.
+function typing() {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
+  return el.dataset.saved === undefined || el.value !== el.dataset.saved;
 }
 function finish(cancel = false) {
   if (!active) return;
@@ -194,11 +226,14 @@ function edit(id: string, n: Text, offset: number) {
       (e.clipboardData?.getData('text/plain') || '').replace(/[\r\n]+/g, ' '),
     );
   };
-  span.oninput = () => status('Editing · Enter to save');
+  span.oninput = () => {
+    status('Editing · Enter to apply');
+    typed();
+  };
   span.onblur = () => finish();
   span.focus({ preventScroll: true });
   if (span.firstChild) doc().getSelection()?.collapse(span.firstChild, Math.min(offset, n.length));
-  status('Editing · Enter to save');
+  status('Editing · Enter to apply');
 }
 const bar = $('#format');
 const actions = $('#format-actions');
@@ -350,16 +385,16 @@ function keys(e: KeyboardEvent) {
   }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
-    finish();
-    if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
-    notify('Saved locally');
+    if (!e.repeat && !document.querySelector('dialog[open]')) void save();
     return;
   }
   const target = e.target as HTMLElement;
-  if (target.localName === 'input' || target.isContentEditable) return;
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+  if (['input', 'textarea', 'select'].includes(target.localName) || target.isContentEditable) return;
+  if (!(e.metaKey || e.ctrlKey)) return;
+  const key = e.key.toLowerCase();
+  if (key === 'z' || (key === 'y' && !boot.mac)) {
     e.preventDefault();
-    move(e.shiftKey ? 1 : -1);
+    move(e.shiftKey || key === 'y' ? 1 : -1);
   }
 }
 function select(el: HTMLElement) {
@@ -515,8 +550,13 @@ async function paintFrame(reuseDocument: boolean) {
 }
 function setTab(name: string) {
   tab = name;
-  for (const btn of document.querySelectorAll<HTMLElement>('[data-tab]'))
-    btn.classList.toggle('active', btn.dataset.tab === tab);
+  for (const btn of document.querySelectorAll<HTMLElement>('[data-tab]')) {
+    const on = btn.dataset.tab === tab;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', String(on));
+    btn.tabIndex = on ? 0 : -1;
+    if (on) sidebar.setAttribute('aria-labelledby', btn.id);
+  }
   draw();
 }
 function outline() {
@@ -533,6 +573,7 @@ function markOutline() {
 }
 function draw() {
   if (loading) return;
+  if (tab === 'Details') return drawDetails(sidebar, () => h, notify);
   sidebar.replaceChildren();
   if (tab === 'History') {
     void drawHistory(sidebar, h, draw, notify);
@@ -620,7 +661,7 @@ function draw() {
     highlight(make('pre'), article.html(selection), 'xml');
     make(
       'p',
-      'Enter saves, Esc cancels. Alt-click selects for MCP. Use the path below the page to select a parent.',
+      'Enter applies, Esc cancels. Alt-click selects for MCP. Use the path below the page to select a parent.',
     );
   } else {
     make('h3', 'Custom JavaScript');
@@ -633,7 +674,7 @@ function draw() {
       notify('Source copied');
     };
     const diff = make('button', 'View diff', tools);
-    diff.disabled = !h.cursor;
+    diff.disabled = current(h) === h.entries[0].source;
     diff.onclick = () => {
       highlight($('#patch'), patch(), 'diff');
       $<HTMLDialogElement>('#changes').showModal();
@@ -721,7 +762,7 @@ async function check(req: Request) {
   const body = doc().body;
   if ($<HTMLDialogElement>('dialog[open]'))
     throw Error('Close the open dialog before taking a screenshot.');
-  $('#toast').hidden = true;
+  $('#toast').textContent = '';
   body.classList.remove('edit');
   try {
     await doc().fonts.ready;
@@ -749,8 +790,9 @@ async function check(req: Request) {
 }
 let busy = false;
 async function serve(req: Request) {
+  if (req.name.startsWith('gallery')) return serveGallery(req);
   if (loading) await paint;
-  if (loading || busy) throw Error('Editor busy, retry shortly');
+  if (loading || busy || isSaving()) throw Error('Editor busy, retry shortly');
   const generation = h.generation;
   const meta = {
     generation,
@@ -835,8 +877,7 @@ async function serve(req: Request) {
   }
   // A click without typing is a selection, not an unsaved change.
   if (active && active.span.textContent === active.original) finish();
-  if (active || document.activeElement?.localName === 'input')
-    throw Error('Human edit in progress. Wait for save or cancel.');
+  if (active || typing()) throw Error('Human edit in progress. Wait for save or cancel.');
   if (!linkForm.hidden) throw Error('Link edit in progress.');
   if (document.querySelector('dialog[open]')) throw Error('Close the open dialog first.');
   busy = true;
@@ -874,7 +915,7 @@ async function serve(req: Request) {
       const img = await api.import(req.path!);
       ops = article.image(handle(el), img, el.getAttribute('alt') || '');
     }
-    if (active || document.activeElement?.localName === 'input') throw Error('Human edit in progress.');
+    if (active || typing()) throw Error('Human edit in progress.');
     const next = commit(h, generation, ops!, 'MCP', req.label || 'Replace image');
     if (next !== h) {
       api.persist(next);
@@ -909,15 +950,29 @@ createIcons({
     ChevronRight,
     Cable,
     X,
-    Eye,
+    BookOpen,
+    FileText,
+    ChevronDown,
     Undo2,
     Redo2,
+    Images,
+    ImagePlus,
   },
   nameAttr: 'data-icon',
 });
 $('header').classList.toggle('mac', boot.mac);
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-tab]'))
   b.onclick = () => setTab(b.dataset.tab!);
+$('nav').onkeydown = (e) => {
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-tab]'));
+  const at = tabs.findIndex((b) => b.dataset.tab === tab);
+  const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  const next = tabs.at(to % tabs.length)!;
+  setTab(next.dataset.tab!);
+  next.focus();
+};
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-width]'))
   b.onclick = () => {
     width = Number(b.dataset.width);
@@ -925,22 +980,26 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('[data-width]'))
   };
 button('#panel').onclick = () => {
   $('aside').hidden = !$('aside').hidden;
+  button('#panel').setAttribute('aria-expanded', String(!$('aside').hidden));
 };
+const shortcut = (key: string) => (boot.mac ? '⌘' : 'Ctrl+') + key;
+button('#undo').title = 'Undo (' + shortcut('Z') + ')';
+button('#redo').title = 'Redo (' + (boot.mac ? '⇧⌘Z' : 'Ctrl+Shift+Z') + ')';
+button('#save').setAttribute('aria-keyshortcuts', boot.mac ? 'Meta+S' : 'Control+S');
 button('#undo').onclick = () => move(-1);
 button('#redo').onclick = () => move(1);
-button('#preview').onclick = () => {
+button('#read').onclick = () => {
   finish();
   dismiss();
   preview = !preview;
   doc().body.classList.toggle('edit', !preview);
-  button('#preview').replaceChildren(
-    createElement(preview ? PencilLine : Eye),
-    preview ? 'Edit' : 'Preview',
-  );
+  button('#read').classList.toggle('active', preview);
+  button('#read').setAttribute('aria-pressed', String(preview));
+  status();
 };
-button('#connect').onclick = () => $<HTMLDialogElement>('dialog').showModal();
+button('#connect').onclick = () => $<HTMLDialogElement>('#agent-dialog').showModal();
 button('#close-diff').onclick = () => $<HTMLDialogElement>('#changes').close();
-button('#close').onclick = () => $<HTMLDialogElement>('dialog').close();
+button('#close').onclick = () => $<HTMLDialogElement>('#agent-dialog').close();
 $('#config').textContent = boot.config;
 const config = JSON.parse(boot.config).mcpServers['lt-studio'];
 const args = Object.entries(config.env || {}).map(
@@ -1007,10 +1066,22 @@ window.onbeforeunload = (e) => {
     e.preventDefault();
   }
 };
-setupServer(
-  boot.origin,
-  () => h,
-  async (next, repaint) => {
+setupServer({
+  origin: boot.origin,
+  read: () => h,
+  notify,
+  settle() {
+    if (busy || loading) {
+      notify('An agent is working on this article. Try again in a moment.');
+      return false;
+    }
+    dismiss();
+    finish();
+    const field = document.activeElement;
+    if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) field.blur();
+    return true;
+  },
+  async write(next, repaint) {
     if (active || loading) throw Error('Finish the current edit first.');
     api.persist(next);
     h = next;
@@ -1020,9 +1091,11 @@ setupServer(
       await render();
     } else {
       updateBar();
-      if (tab === 'History') draw();
+      if (tab === 'History' || tab === 'Details') draw();
     }
   },
-);
+});
+setupGallery(boot.origin, notify);
 resize();
+setTab(tab);
 render().then(() => api.listen(serve));

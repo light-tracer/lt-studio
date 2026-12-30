@@ -56,7 +56,7 @@ try {
     };
   });
   const click = (text) => page.getByRole('button', { name: text, exact: true }).click();
-  await page.click('#server');
+  await page.click('#articles');
   await click('Sign in with Light Tracer');
   const auth = await app.evaluate(() => globalThis.approval);
   http = await request.newContext({
@@ -95,7 +95,7 @@ try {
     assert.ok(!encrypted.includes('refresh'));
     if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
     page = await launch();
-    await page.click('#server');
+    await page.click('#articles');
     await page.locator('.articles button').first().waitFor();
     assert.ok(!readFileSync(file).equals(encrypted));
   } else {
@@ -103,22 +103,23 @@ try {
     await page.getByText(/Secure storage unavailable/).waitFor();
   }
   await page.locator('.articles button').first().click();
-  await page.getByLabel('Tags', { exact: true }).waitFor();
-  await page.click('#server-close');
+  await page.locator('#server-dialog').waitFor({ state: 'hidden' });
   const first = await call('dom_inspect', { selector: 'figure:first-of-type' });
   await call('page_apply', {
     generation: first.generation,
     label: 'Caption',
     operations: [{ op: 'append', node: first.node, html: '<figcaption>Test caption</figcaption>' }],
   });
-  await page.click('#server');
+  await page.click('[data-tab=Details]');
   await page.getByLabel('Tags', { exact: true }).fill('news');
-  await click('Save draft');
-  await page.getByText('Live r0 · Draft r1', { exact: false }).waitFor();
+  await page.click('#save');
+  await page.locator('#confirm').getByText('legacy web editor').waitFor();
+  await page.click('#confirm-ok');
+  await page.locator('#status').getByText('Draft r1 on the server · r0 live').waitFor();
   const publicPage = () => http.get(url + '/blog/studio-workspace/').then((r) => r.text());
   assert.ok(!(await publicPage()).includes('Test caption'));
   assert.equal((await call('page_read')).server.metadata.tags, 'news');
-  await click('Server preview & visibility');
+  await page.click('#publish');
   async function checkPreviewImage(selector) {
     const frame = page.frameLocator(selector);
     await frame.locator('figure a img[src*="test.png"]').first().click();
@@ -131,13 +132,14 @@ try {
   }
   await page.frameLocator('#workspace iframe').getByText('Test caption').waitFor();
   await checkPreviewImage('#workspace iframe');
-  page.once('dialog', (d) => d.accept());
-  await click('Apply visibility');
-  await page.getByText('Live r1 · Draft r1', { exact: false }).waitFor();
+  await click('Publish r1…');
+  await page.locator('#confirm').getByText('switches from r0 to r1').waitFor();
+  await page.click('#confirm-ok');
+  await page.locator('#status').getByText('Draft r1 on the server · live').waitFor();
   assert.ok((await publicPage()).includes('Test caption'));
-  await click('All articles');
+  await page.click('#articles');
   await click('New article');
-  await page.getByLabel('Title', { exact: true }).fill('Fresh post');
+  await page.locator('#workspace').getByLabel('Title', { exact: true }).fill('Fresh post');
   await click('Create private draft');
   assert.equal((await http.get(url + '/blog/fresh-post/')).status(), 404);
   const fresh = await call('page_read');
@@ -223,10 +225,9 @@ try {
   assert.equal(metaSaved.server.metadata.meta_description, 'Concise SEO description updated via MCP.');
   const metaRev = await call('page_revision', { articleId: fresh.server.id, revision: 4 });
   assert.equal(metaRev.fields.meta_description, 'Concise SEO description updated via MCP.');
-  await page.click('#server');
-  await click('All articles');
+  await page.click('#articles');
   await page.locator('.articles button').filter({ hasText: 'Studio workspace' }).click();
-  await page.click('#server-close');
+  await page.locator('#server-dialog').waitFor({ state: 'hidden' });
   assert.ok((await call('page_read', { format: 'html' })).html.includes('Test caption'));
   // r1 is published, r0 is the original article. Exercise the same revision
   // endpoints through both Electron and the real stdio client.
@@ -276,11 +277,11 @@ try {
       .then((parts) => parts.join('')),
     /Test caption/,
   );
-  page.once('dialog', (d) => d.dismiss());
   await restore.click();
+  await page.click('#confirm-cancel');
   assert.equal((await call('page_read')).server.head, 1);
-  page.once('dialog', (d) => d.accept());
   await restore.click();
+  await page.click('#confirm-ok');
   await row(2).waitFor();
   const restored = await call('page_read', { format: 'html' });
   assert.equal(restored.server.head, 2);
@@ -339,13 +340,12 @@ try {
   assert.equal((await call('page_conflict')).remoteHead, 4);
   assert.equal((await call('page_history', { articleId })).head, 4);
   assert.ok((await publicPage()).includes('Test caption'));
-  await page.click('#server');
-  await click('All articles');
+  await page.click('#articles');
   await click('Sign out');
   await page.getByText('Sign in with Light Tracer', { exact: true }).waitFor();
   assert.equal(credentials().length, 0);
   page = await launch();
-  await page.click('#server');
+  await page.click('#articles');
   await page.getByText('Sign in with Light Tracer', { exact: true }).waitFor();
   console.log('Django + Electron + MCP OK');
 } finally {

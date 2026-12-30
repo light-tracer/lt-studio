@@ -6,7 +6,7 @@ import { createServer, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join, extname, resolve, sep, isAbsolute } from 'node:path';
+import { basename, join, extname, resolve, sep, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { root, work, socketPath, config } from './runtime.js';
@@ -81,9 +81,23 @@ ipcMain.on('ready', () => {
 });
 ipcMain.on('result', (_, id, result) => pending.get(id)?.(result));
 ipcMain.handle('server', (_, command) => remote(command));
-function archive(id: number, site: string) {
+function archive(id: number | 'gallery', site: string) {
   return join(work, createHash('sha256').update(site).digest('hex').slice(0, 12) + '-' + id + '.json');
 }
+ipcMain.on('load-gallery', (event) => {
+  const file = archive('gallery', origin);
+  event.returnValue = existsSync(file) ? JSON.parse(read(file)) : null;
+});
+ipcMain.on('store-gallery', (event, draft) => {
+  try {
+    const file = archive('gallery', origin);
+    writeFileSync(file + '.tmp', JSON.stringify(draft));
+    renameSync(file + '.tmp', file);
+    event.returnValue = null;
+  } catch (e) {
+    event.returnValue = String(e);
+  }
+});
 ipcMain.on('recall', (event, id: number) => {
   const file = archive(id, origin);
   event.returnValue = existsSync(file)
@@ -128,6 +142,15 @@ ipcMain.handle('choose', async () => {
     filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }],
   });
   if (filePaths[0]) return importFile(filePaths[0]);
+});
+ipcMain.handle('choose-images', async () => {
+  const { filePaths } = await dialog.showOpenDialog(win, {
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+  });
+  return Promise.all(
+    filePaths.map(async (path) => ({ url: await importFile(path), name: basename(path) })),
+  );
 });
 ipcMain.handle('capture', async (_, rect) =>
   (await win.webContents.capturePage(rect)).toPNG().toString('base64'),

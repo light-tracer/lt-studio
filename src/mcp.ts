@@ -220,6 +220,59 @@ server.registerTool(
   },
   (args) => call({ name: 'resolve', ...args }),
 );
+server.registerTool(
+  'gallery_read',
+  {
+    description:
+      'Read the image gallery of the main landing page in slide order, with the local draft version, unpublished changes and image keys. Fetches the server state first and merges it into the draft. Independent of the open article.',
+    inputSchema: {},
+  },
+  () => call({ name: 'galleryRead' }),
+);
+const galleryKey = z.string().min(1).describe('Image key from gallery_read');
+server.registerTool(
+  'gallery_image',
+  {
+    description: 'Look at one gallery image, for example before writing its alt text.',
+    inputSchema: { key: galleryKey },
+  },
+  (args) => call({ name: 'galleryImage', ...args }),
+);
+const position = z.number().int().min(1).describe('Slide position, starting at 1');
+const galleryText = {
+  name: z.string().min(1).max(150).optional().describe('Internal name, defaults to the file name'),
+  alt: z.string().max(150).optional().describe('What the render shows. Must differ from the name'),
+  description: z.string().max(10000).optional().describe('Public caption on /web.html'),
+};
+const galleryFile = z.string().describe('Absolute path to a local JPEG, PNG or WebP');
+server.registerTool(
+  'gallery_apply',
+  {
+    description:
+      'Edit the local draft of the landing gallery atomically as a single undo step. Operations run in order. Does not publish: ask the user to review and publish it in Gallery in LT Studio. Requires version from gallery_read.',
+    inputSchema: {
+      version: z.number().int(),
+      label: z.string().min(1).max(160),
+      operations: z
+        .array(
+          z.discriminatedUnion('op', [
+            z.object({
+              op: z.literal('add'),
+              path: galleryFile,
+              position: position.optional(),
+              ...galleryText,
+            }),
+            z.object({ op: z.literal('update'), key: galleryKey, ...galleryText }),
+            z.object({ op: z.literal('replace'), key: galleryKey, path: galleryFile }),
+            z.object({ op: z.literal('move'), key: galleryKey, position }),
+            z.object({ op: z.literal('remove'), key: galleryKey }),
+          ]),
+        )
+        .min(1),
+    },
+  },
+  ({ operations, ...args }) => call({ name: 'galleryApply', ...args, galleryOperations: operations }),
+);
 connect();
 process.stdin.on('end', () => client?.destroy());
 server.connect(new StdioServerTransport()).catch((error) => {

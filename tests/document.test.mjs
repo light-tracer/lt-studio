@@ -75,3 +75,23 @@ test('audit isolates executable JS from the article and inert examples', () => {
   assert.equal(auditChanges(cleared)[1].tags[0], script);
   assert.equal(auditChanges(cleared).length, 2);
 });
+
+test('Undo covers card and SEO fields together with the text', () => {
+  const fields = { title: 'Old', tags: 'a', contents: '<p>1</p>' };
+  const remote = { origin: 'x', base: { id: 1, fields }, fields };
+  // The first entry comes from a history saved before metadata joined undo.
+  const opened = { ...initial('<p>1</p>'), remote };
+  const tagged = commit(opened, 1, [], 'You', 'Edit tags', { tags: 'b' });
+  assert.equal(commit(tagged, 2, [], 'You', 'Edit tags', { tags: 'b' }), tagged);
+  const text = commit(tagged, 2, [{ op: 'replaceDocument', html: '<p>2</p>' }], 'MCP', 'text');
+  assert.equal(text.remote.fields.tags, 'b');
+  const both = commit(text, 3, [{ op: 'replaceDocument', html: '<p>3</p>' }], 'You', 'both', {
+    title: 'New',
+  });
+  const back = step(both, -1);
+  const { title, tags } = back.remote.fields;
+  assert.deepEqual([current(back), title, tags], ['<p>2</p>', 'Old', 'b']);
+  assert.deepEqual([current(step(back, -1)), step(back, -1).remote.fields.tags], ['<p>1</p>', 'b']);
+  assert.equal(step(tagged, -1).remote.fields.tags, 'a');
+  assert.equal(step(step(tagged, -1), 1).remote.fields.tags, 'b');
+});

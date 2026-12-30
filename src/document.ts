@@ -1,5 +1,7 @@
 import { parseFragment, serialize, type DefaultTreeAdapterMap } from 'parse5';
 
+import type { Fields, Metadata, MetadataPatch } from './remote.js';
+
 type Element = DefaultTreeAdapterMap['element'];
 type Parent = DefaultTreeAdapterMap['parentNode'];
 export type Operation =
@@ -14,7 +16,14 @@ export interface Asset {
   width: number;
   height: number;
 }
-export type Entry = { source: string; actor: 'Original' | 'You' | 'MCP'; label: string; time: number };
+// Histories saved before metadata joined undo have entries without it.
+export type Entry = {
+  source: string;
+  metadata?: Metadata;
+  actor: 'Original' | 'You' | 'MCP';
+  label: string;
+  time: number;
+};
 export type History = {
   remote?: import('./remote.js').Remote | null;
   entries: Entry[];
@@ -30,24 +39,44 @@ export function initial(source: string): History {
 }
 export const current = (h: History) => h.entries[h.cursor].source;
 
+export function metadataOf({ contents, ...metadata }: Fields): Metadata {
+  return metadata;
+}
+// Fill gaps with the current values, so undo has something to return to.
+function remember(h: History): History {
+  if (!h.remote) return h;
+  const metadata = metadataOf(h.remote.fields);
+  return { ...h, entries: h.entries.map((e) => (e.metadata ? e : { ...e, metadata })) };
+}
+function recall(h: History): History {
+  const { metadata } = h.entries[h.cursor];
+  if (!h.remote || !metadata) return h;
+  return { ...h, remote: { ...h.remote, fields: { ...h.remote.fields, ...metadata } } };
+}
 export function commit(
   h: History,
   expected: number,
   ops: Operation[],
   actor: 'You' | 'MCP',
   label: string,
+  patch: MetadataPatch = {},
 ): History {
   if (expected !== h.generation) throw Error('Stale generation. Read the document again.');
-  const source = new Article(current(h)).apply(ops);
-  if (source === current(h)) return h;
-  const entries = h.entries.slice(0, h.cursor + 1);
-  entries.push({ source, actor, label, time: Date.now() });
-  return { ...h, entries, cursor: entries.length - 1, generation: h.generation + 1 };
+  const source = ops.length ? new Article(current(h)).apply(ops) : current(h);
+  const fields = h.remote?.fields;
+  const edited =
+    fields && (Object.keys(patch) as (keyof Metadata)[]).some((k) => patch[k] !== fields[k]);
+  if (source === current(h) && !edited) return h;
+  const known = remember(h);
+  const entries = known.entries.slice(0, h.cursor + 1);
+  const metadata = fields && { ...metadataOf(fields), ...patch };
+  entries.push({ source, ...(metadata ? { metadata } : {}), actor, label, time: Date.now() });
+  return recall({ ...h, entries, cursor: entries.length - 1, generation: h.generation + 1 });
 }
 export function step(h: History, delta: number): History {
   const cursor = h.cursor + delta;
   if (!h.entries[cursor]) return h;
-  return { ...h, cursor, generation: h.generation + 1 };
+  return recall({ ...remember(h), cursor, generation: h.generation + 1 });
 }
 type Patch = { start: number; end: number; value: string };
 function patch(src: string, changes: Patch[]) {

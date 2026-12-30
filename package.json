@@ -9,7 +9,7 @@
     "start": "npm run build && electron .",
     "mcp": "node dist/mcp.js",
     "test": "npm run build && node --test tests/*.test.mjs",
-    "test:django": "npm run build && node tests/django.mjs",
+    "test:django": "npm run build && node --test tests/django.mjs tests/django-gallery.mjs tests/django-editing.mjs",
     "build:mcp": "esbuild src/mcp.ts --bundle --platform=node --format=cjs --target=node22 --define:import.meta.url=undefined --outfile=dist/lt-studio-mcp.cjs",
     "package": "npm run build && npm run build:mcp && electron-builder --config electron-builder.cjs --win --x64 --publish never"
   },

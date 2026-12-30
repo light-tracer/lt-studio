@@ -3,9 +3,13 @@ import { diffWordsWithSpace } from 'diff';
 import type { History } from './document.js';
 import type { Revision, RevisionList, Snapshot } from './remote.js';
 import { highlight } from './highlight.js';
+import { ask } from './confirm.js';
 import {
   revisionPatches,
   readRevision,
+  reason as message,
+  refreshArticle,
+  showArticles,
   restoreBlocker,
   restoreDraft,
   serverHistory,
@@ -38,9 +42,6 @@ function byline(item: Revision) {
         })
     : author;
 }
-function message(e: unknown) {
-  return e instanceof Error ? e.message : String(e);
-}
 
 export async function drawHistory(
   sidebar: HTMLElement,
@@ -51,14 +52,13 @@ export async function drawHistory(
   const pane = add(sidebar, 'div', '', 'revisions');
   const top = add(pane, 'div', '', 'row');
   add(top, 'h3', 'Server revisions');
-  const server = () => document.querySelector<HTMLButtonElement>('#server')!.click();
   if (!h.remote) {
     add(
       pane,
       'p',
       'Open a server article to see its saved revisions. Local edits are available through Undo and Redo.',
     );
-    add(pane, 'button', 'Open Server', 'primary').onclick = server;
+    add(pane, 'button', 'Open an article', 'primary').onclick = showArticles;
     return;
   }
   const reload = add(top, 'button');
@@ -71,8 +71,8 @@ export async function drawHistory(
     if (!pane.isConnected) return;
     const stale = data.etag !== h.remote.base.etag;
     if (stale) {
-      status.textContent = 'The server version changed. Refresh the article in Server before restoring.';
-      add(pane, 'button', 'Open Server', 'primary').onclick = server;
+      status.textContent = 'Someone saved a newer draft. Load it before restoring.';
+      add(pane, 'button', 'Load the newer draft', 'primary').onclick = refreshArticle;
     } else status.remove();
     for (const [i, item] of data.revisions.entries()) {
       const row = add(pane, 'button', '', 'revision-row');
@@ -88,7 +88,10 @@ export async function drawHistory(
     }
   } catch (e) {
     status.textContent = message(e);
-    add(pane, 'button', 'Open Server', 'primary').onclick = server;
+    const login = /^Sign in /.test(message(e));
+    add(pane, 'button', login ? 'Sign in' : 'Try again', 'primary').onclick = login
+      ? showArticles
+      : refresh;
   }
 }
 
@@ -149,9 +152,10 @@ function openRevision(h: History, list: RevisionList, index: number, notify: (te
   const number = item.number;
   const dialog = add(document.body, 'dialog');
   dialog.id = 'revision-view';
+  dialog.setAttribute('aria-labelledby', 'revision-title');
   const header = add(dialog, 'div', '', 'row');
   const title = add(header, 'div');
-  add(title, 'h2', 'Revision r' + number);
+  add(title, 'h2', 'Revision r' + number).id = 'revision-title';
   add(title, 'p', byline(item));
   const close = add(header, 'button');
   close.title = 'Close';
@@ -179,7 +183,7 @@ function openRevision(h: History, list: RevisionList, index: number, notify: (te
     number === list.head
       ? 'This is the current server draft.'
       : list.etag !== h.remote!.base.etag
-        ? 'Refresh the article before restoring.'
+        ? 'Load the newer draft before restoring.'
         : restoreBlocker(h);
   const status = add(
     bottom,
@@ -231,13 +235,15 @@ function openRevision(h: History, list: RevisionList, index: number, notify: (te
   };
   restore.onclick = async () => {
     if (
-      !confirm(
-        'Restore r' +
-          number +
-          ' of /blog/' +
+      !(await ask(
+        'Restore r' + number + ' as a new draft?',
+        'Text, cover, tags and SEO of /blog/' +
           list.slug +
-          '/ as a new draft? The live page will stay unchanged.',
-      )
+          '/ return to r' +
+          number +
+          '. The live page stays unchanged.',
+        'Restore as draft',
+      ))
     )
       return;
     restoring = true;

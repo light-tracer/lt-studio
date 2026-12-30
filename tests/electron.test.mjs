@@ -148,10 +148,10 @@ test('Electron edits the sample and shares undo, selection, assets and layout wi
     assert.equal(await hero.getAttribute('alt'), 'Test panel');
     await page.locator('#crumbs button').first().click();
     assert.equal((await call('dom_inspect')).lineage.at(-1).tag, 'figure');
-    await page.click('#preview');
+    await page.click('#read');
     await frame.locator('h1').click();
     assert.equal(await active.count(), 0);
-    await page.click('#preview');
+    await page.click('#read');
     await lead.click({ modifiers: ['Alt'] });
     assert.equal(await active.count(), 0);
     assert.equal((await call('dom_inspect')).lineage.at(-1).tag, 'a');
@@ -184,7 +184,7 @@ test('Electron edits the sample and shares undo, selection, assets and layout wi
     await thumbnail.click({ modifiers: ['Alt'] });
     assert.equal(await viewer.isVisible(), false);
     assert.equal((await call('dom_inspect')).lineage.at(-1).tag, 'img');
-    await page.click('#preview');
+    await page.click('#read');
     await thumbnail.click();
     await image.waitFor();
     await viewer.getByRole('button', { name: 'Close image' }).click();

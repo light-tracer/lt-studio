@@ -11,6 +11,15 @@ const api: Bridge = {
   onUpdate: (callback) => ipcRenderer.on('update', (_, state, version) => callback(state, version)),
   remote: (c) => ipcRenderer.invoke('server', c),
   recall: (id) => ipcRenderer.sendSync('recall', id),
+  loadGallery: () => ipcRenderer.sendSync('load-gallery'),
+  storeGallery: (draft) => {
+    const err = ipcRenderer.sendSync('store-gallery', draft);
+    if (err) throw Error(err);
+  },
+  chooseImages: async () => {
+    const files: { url: string; name: string }[] = await ipcRenderer.invoke('choose-images');
+    return Promise.all(files.map(async ({ url, name }) => ({ ...(await dimensions(url)), name })));
+  },
   open: () => ipcRenderer.sendSync('open'),
   persist: (h) => {
     const err = ipcRenderer.sendSync('persist', h);

@@ -8,6 +8,8 @@ import { work } from './runtime.js';
 import type {
   Command,
   Fields,
+  Gallery,
+  GalleryItem,
   Result,
   Version,
   Library,
@@ -104,27 +106,60 @@ export async function media(path: string, range: string | null) {
     signal: AbortSignal.timeout(20000),
   });
 }
+async function upload(url: string) {
+  const file = new FormData();
+  file.append('image', new Blob([new Uint8Array(await readFile(join(work, url)))]), url.slice(9));
+  const response = await session.request('assets', {
+    method: 'POST',
+    body: file,
+    signal: AbortSignal.timeout(60000),
+  });
+  if (!response.ok) {
+    const { error } = (await response.json().catch(() => ({}))) as { error?: string };
+    throw Error('Could not upload image (' + response.status + '). ' + (error || ''));
+  }
+  return ((await response.json()) as { url: string }).url;
+}
 async function stage(fields: Fields) {
   const result = { ...fields };
   for (const key of ['contents', 'preview_image'] as const) {
     const urls = new Set(result[key].match(/\/uploads\/[a-f0-9]{64}\.(?:png|jpe?g|gif|webp)/gi));
-    for (const url of urls) {
-      const file = new FormData();
-      file.append('image', new Blob([new Uint8Array(await readFile(join(work, url)))]), url.slice(9));
-      const response = await session.request('assets', {
-        method: 'POST',
-        body: file,
-        signal: AbortSignal.timeout(60000),
-      });
-      if (!response.ok) throw Error('Could not upload image (' + response.status + ').');
-      const stored = (await response.json()) as { url: string };
-      result[key] = result[key].replaceAll(url, stored.url);
-    }
+    for (const url of urls) result[key] = result[key].replaceAll(url, await upload(url));
   }
   return result;
 }
+async function gallery(change?: { etag: string; items: GalleryItem[] }): Promise<Result> {
+  let options: RequestInit = {};
+  if (change) {
+    const items = [];
+    for (const { id, name, alt, description, src } of change.items) {
+      const image = id === null ? { asset: (await upload(src)).replace(/^.*\//, '') } : { id };
+      items.push({ ...image, name, alt, description });
+    }
+    options = {
+      method: 'PUT',
+      headers: { 'If-Match': change.etag, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+      // The server derives medium and thumbnail files before it answers.
+      signal: AbortSignal.timeout(120000),
+    };
+  }
+  const res = await session.request('gallery', options);
+  if (!res.headers.get('content-type')?.includes('application/json'))
+    throw Error(
+      res.status === 404
+        ? 'This server does not support gallery editing yet. Update lt-back on ' + origin + '.'
+        : 'Unexpected response from ' + origin + ' (' + res.status + ')',
+    );
+  const data = (await res.json()) as Gallery & { error?: string };
+  if (!res.ok && res.status !== 412) throw Error(data.error || 'Server error ' + res.status);
+  const state = { ...data, items: data.items.map((item) => ({ ...item, key: String(item.id) })) };
+  return res.status === 412 ? { galleryConflict: state } : { gallery: state };
+}
 export async function remote(c: Command): Promise<Result> {
   try {
+    if (c.op === 'gallery') return await gallery();
+    if (c.op === 'publishGallery') return await gallery(c);
     if (c.op === 'cancelLogin') {
       cancelLogin?.();
       return {};
@@ -175,6 +210,11 @@ export async function remote(c: Command): Promise<Result> {
     if (c.op === 'revision') return { snapshot: data as Snapshot };
     return c.op === 'preview' ? { review: data as Review } : { article: data as Version };
   } catch (e) {
-    return { error: String(e) };
+    const offline = e instanceof Error && (e.message === 'fetch failed' || e.name === 'TimeoutError');
+    return {
+      error: offline
+        ? 'Could not reach ' + site.host + '. Check the connection and try again.'
+        : String(e),
+    };
   }
 }

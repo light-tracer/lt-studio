@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { work } from './runtime.js';
 
 type Tokens = { access_token: string; refresh_token: string; expires_in: number };
-const signIn = 'Sign in with the Server button.';
+const signIn = 'Sign in to Light Tracer first.';
 
 async function secureStorage() {
   if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')

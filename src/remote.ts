@@ -29,7 +29,21 @@ export type Library = {
 };
 export type Remote = { origin: string; base: Version; fields: Fields; conflict?: Version };
 export type Review = { html: string; fingerprint: string };
+// The key is the server id, or a local handle until a new image is published.
+export type GalleryItem = {
+  key: string;
+  id: number | null;
+  name: string;
+  alt: string;
+  description: string;
+  src: string;
+  thumb: string;
+};
+export type Gallery = { etag: string; publisher: boolean; items: GalleryItem[] };
+export type GalleryDraft = { version: number; base: Gallery; items: GalleryItem[] };
 export type Command =
+  | { op: 'gallery' }
+  | { op: 'publishGallery'; etag: string; items: GalleryItem[] }
   | { op: 'login' | 'list' | 'logout' | 'cancelLogin' }
   | { op: 'get' | 'history'; id: number }
   | { op: 'revision'; id: number; number: number; preview?: boolean }
@@ -45,5 +59,7 @@ export type Result = {
   article?: Version;
   review?: Review;
   conflict?: Version;
+  gallery?: Gallery;
+  galleryConflict?: Gallery;
   error?: string;
 };

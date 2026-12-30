@@ -1,7 +1,9 @@
 import { setServerPreview } from './image-view.js';
-import { current, initial, commit, type History } from './document.js';
+import { current, initial, commit, metadataOf, type History } from './document.js';
 import type { Fields, Metadata, MetadataPatch, Library, Version, Command, Snapshot } from './remote.js';
-import { createPatch, formatPatch, structuredPatch } from 'diff';
+import { diffWordsWithSpace, formatPatch, structuredPatch } from 'diff';
+import { decide, mergeText, mergeValue, type Choice, type Clash } from './merge.js';
+import { ask } from './confirm.js';
 
 const api = window.studio;
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
@@ -10,9 +12,18 @@ const modal = $<HTMLDialogElement>('#server-dialog');
 const panel = $('#workspace');
 let library: Library | undefined;
 let running = false;
-let get: () => History;
-let set: (next: History, repaint: boolean) => Promise<void>;
-let origin: string;
+let saving = false;
+export interface Host {
+  origin: string;
+  read(): History;
+  write(next: History, repaint: boolean): Promise<void>;
+  notify(message: string): void;
+  // Commits text that is still being typed. False while an agent holds the document.
+  settle(): boolean;
+}
+let host: Host;
+const get = () => host.read();
+const site = () => new URL(host.origin).host;
 
 function add<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', parent: HTMLElement = panel) {
   const el = document.createElement(tag);
@@ -26,25 +37,51 @@ function action(text: string, handler: () => void | Promise<void>, parent = pane
   b.onclick = () => run(handler);
   return b;
 }
-async function run(fn: () => void | Promise<void>) {
+async function run(fn: () => void | Promise<void>, wait = 'Waiting for the server…', cancel = false) {
   if (running) return;
   running = true;
   panel.inert = true;
   $('#server-error').textContent = '';
-  $('#server-dialog').setAttribute('aria-busy', 'true');
+  $('#server-wait span').textContent = wait;
+  $('#server-wait').hidden = false;
+  button('#server-cancel').hidden = !cancel;
+  modal.setAttribute('aria-busy', 'true');
   try {
     await fn();
   } catch (e) {
-    $('#server-error').textContent = String(e);
+    if (signedOut(e)) signIn();
+    else if (get().remote?.conflict && !panel.querySelector('.conflict')) resolveView();
+    else $('#server-error').textContent = reason(e);
   } finally {
     panel.inert = false;
     running = false;
-    $('#server-dialog').removeAttribute('aria-busy');
+    $('#server-wait').hidden = true;
+    modal.removeAttribute('aria-busy');
   }
+}
+export const reason = (e: unknown) =>
+  String(e instanceof Error ? e.message : e).replace(/^(Error: )+/, '');
+const signedOut = (e: unknown) => /^Sign in /.test(reason(e));
+let resume: () => void | Promise<void> = list;
+// Shows a view and returns to it after signing in.
+function open(view: () => void | Promise<void>, wait?: string) {
+  if (running) return;
+  resume = view;
+  panel.replaceChildren();
+  modal.classList.remove('review', 'wide');
+  if (!modal.open) modal.showModal();
+  void run(view, wait).then(() => {
+    if (!panel.childElementCount) {
+      heading('Light Tracer');
+      const retry = add('button', 'Try again');
+      retry.className = 'primary';
+      retry.onclick = () => open(view);
+    }
+  });
 }
 async function send(c: Command) {
   const result = await api.remote(c);
-  if (result.error) throw Error(result.error);
+  if (result.error) throw Error(reason(result.error));
   return result;
 }
 function local(h: History) {
@@ -53,29 +90,62 @@ function local(h: History) {
 function equal(a: Fields, b: Fields) {
   return (Object.keys(a) as (keyof Fields)[]).every((k) => a[k] === b[k]);
 }
+export const dirtyArticle = (h: History) => dirty(h);
 const dirty = (h: History) => !!h.remote && !equal(local(h), h.remote.base.fields);
 function attached(h: History) {
-  if (!h.remote || h.remote.origin !== origin) throw Error('Open an article on this server first.');
+  if (!h.remote || h.remote.origin !== host.origin) throw Error('Open an article on this server first.');
   return h.remote;
 }
 function adapt(h: History, base: Version): History {
-  return { ...h, remote: { base, origin, fields: base.fields } };
+  return { ...h, remote: { base, origin: host.origin, fields: base.fields } };
 }
 function install(h: History, repaint = true) {
-  return set({ ...h, generation: get().generation + 1 }, repaint);
+  return host.write({ ...h, generation: get().generation + 1 }, repaint);
+}
+const live = (base: Version) => base.visibility !== 'draft' && base.live !== null;
+export function saveState(h: History): { text: string; saved: boolean } {
+  const r = h.remote;
+  if (!r) return { text: 'Saved on this computer', saved: true };
+  const { base } = r;
+  if (r.conflict) return { text: 'Conflict with r' + r.conflict.head, saved: false };
+  if (dirty(h)) return { text: 'Unsaved draft · edits are only on this computer', saved: false };
+  const place = !live(base)
+    ? 'not public'
+    : (base.live === base.head ? '' : 'r' + base.live + ' ') +
+      (base.visibility === 'unlisted' ? 'live, unlisted' : 'live');
+  return { text: 'Draft r' + base.head + ' on the server · ' + place, saved: true };
+}
+export const isSaving = () => saving;
+// Text that is still being typed counts, so Save must be clickable before it is applied.
+export function typed() {
+  const r = get().remote;
+  if (r && !saving) button('#save').disabled = false;
 }
 export function serverStatus() {
   const h = get();
   const r = h.remote;
-  button('#server').textContent = r
-    ? r.conflict
-      ? 'Conflict'
+  const name = r?.fields.title || 'Local sample';
+  $('#article-name').textContent = name;
+  button('#articles').title = r
+    ? name + ' · /blog/' + r.base.slug + '/ · Open another article'
+    : 'Open an article';
+  const save = button('#save');
+  save.textContent = saving ? 'Saving…' : r?.conflict ? 'Resolve…' : 'Save draft';
+  save.disabled = saving || !r || !(dirty(h) || r.conflict);
+  save.classList.toggle('dirty', !!r && (dirty(h) || !!r.conflict));
+  save.title = !r
+    ? 'The local sample stays on this computer'
+    : r.conflict
+      ? 'Someone else saved this article. Combine both versions.'
       : dirty(h)
-        ? 'Save draft…'
-        : 'Server · r' + r.base.head
-    : 'Server';
-  button('#server').classList.toggle('dirty', dirty(h));
-  document.title = (r?.fields.title || 'Local sample') + ' · LT Studio';
+        ? 'Save your edits to the server. Readers see them only after publishing.'
+        : 'Everything is saved to the server';
+  const publish = button('#publish');
+  publish.disabled = saving || !r;
+  publish.title = r
+    ? 'See the article in the site template, then publish it'
+    : 'Open a server article first';
+  document.title = name + ' · LT Studio';
 }
 export function info(h: History) {
   if (!h.remote) return null;
@@ -103,26 +173,27 @@ export function conflict(h: History) {
     remoteHead: conflict.head,
   };
 }
-export async function resolveConflict(h: History, merged: Fields) {
+export async function resolveConflict(h: History, merged: Fields, actor: 'You' | 'MCP' = 'MCP') {
   const remote = attached(h).conflict;
   if (!remote) throw Error('Read the conflict first.');
   const next = commit(
     h,
     h.generation,
     [{ op: 'replaceDocument', html: merged.contents }],
-    'MCP',
+    actor,
     'Merge server changes',
+    metadataOf(merged),
   );
-  await install({ ...next, remote: { origin, base: remote, fields: merged } });
+  await install({ ...next, remote: { origin: host.origin, base: remote, fields: merged } });
   return { generation: get().generation, server: info(get()) };
 }
 function verify(h: History) {
-  if (h.generation !== get().generation) throw Error('Local edits changed. Reopen Server to reconcile.');
+  if (h.generation !== get().generation)
+    throw Error('The article changed while waiting for the server. Try again.');
 }
 async function stale(h: History, conflict: Version): Promise<never> {
   verify(h);
   await install({ ...h, remote: { ...attached(h), conflict } }, false);
-  if (modal.open) home();
   throw Error('The server changed. Local work is intact. Review the conflict before saving.');
 }
 export async function serverHistory(h: History) {
@@ -182,10 +253,19 @@ export async function restoreDraft(h: History, number: number, actor: 'You' | 'M
     [{ op: 'replaceDocument', html: saved.fields.contents }],
     actor,
     'Restore r' + number + ' as draft r' + saved.head,
+    metadataOf(saved.fields),
   );
   await install(adapt(next, saved));
   return { generation: get().generation, server: info(get()), restoredFrom: number };
 }
+export const fieldNames: Record<keyof Metadata, string> = {
+  title: 'Title',
+  tags: 'Tags',
+  description: 'Description',
+  meta_title: 'SEO title',
+  meta_description: 'SEO description',
+  preview_image: 'Cover',
+};
 const metadataKeys: (keyof Metadata)[] = [
   'title',
   'tags',
@@ -195,24 +275,24 @@ const metadataKeys: (keyof Metadata)[] = [
   'preview_image',
 ];
 
-export async function updateMetadata(h: History, patch: MetadataPatch) {
+export async function updateMetadata(h: History, patch: MetadataPatch, actor: 'You' | 'MCP' = 'MCP') {
   const r = attached(h);
   if (r.conflict) throw Error('Resolve the conflict first.');
-  const nextFields: Fields = { ...r.fields };
+  const changes: MetadataPatch = {};
   let provided = false;
-  const updated: (keyof Metadata)[] = [];
   for (const key of metadataKeys) {
     const value = patch[key];
     if (value === undefined) continue;
     provided = true;
     if (key === 'title' && !value.trim()) throw Error('Title is required.');
-    if (value !== nextFields[key]) {
-      nextFields[key] = value;
-      updated.push(key);
-    }
+    if (value !== r.fields[key]) changes[key] = value;
   }
   if (!provided) throw Error('Provide at least one metadata field.');
-  if (updated.length) await install({ ...h, remote: { ...r, fields: nextFields } }, false);
+  const updated = Object.keys(changes) as (keyof Metadata)[];
+  if (updated.length) {
+    const label = 'Edit ' + updated.map((key) => fieldNames[key].toLowerCase()).join(', ');
+    await install(commit(h, h.generation, [], actor, label, changes), false);
+  }
   return {
     generation: get().generation,
     changed: updated.length > 0,
@@ -233,59 +313,87 @@ export async function saveDraft(h: History) {
     [{ op: 'replaceDocument', html: saved.fields.contents }],
     'You',
     'Use server image URLs',
+    metadataOf(saved.fields),
   );
-  await install(adapt(next, saved), next !== h);
+  await install(adapt(next, saved), current(next) !== current(h));
   return { generation: get().generation, server: info(get()) };
 }
 async function openArticle(id: number) {
   const h = get();
   const base = (await send({ op: 'get', id })).article!;
   verify(h);
-  const stored = h.remote?.base.id === id && h.remote.origin === origin ? h : api.recall(id);
+  const opened = h.remote?.base.id === id && h.remote.origin === host.origin;
+  const stored = opened ? h : api.recall(id);
   let next = adapt(initial(base.fields.contents), base);
+  let message = opened ? 'Updated to r' + base.head + '.' : '';
   if (stored?.remote) {
-    if (stored.remote.base.etag === base.etag) next = stored;
-    else if (dirty(stored)) next = { ...stored, remote: { ...stored.remote, conflict: base } };
+    const edited = dirty(stored);
+    if (stored.remote.base.etag === base.etag) {
+      next = stored;
+      message = opened ? 'Draft r' + base.head + ' is up to date.' : '';
+      if (edited)
+        message = opened
+          ? message + ' Your unsaved edits are untouched.'
+          : 'Your unsaved edits from this computer are back.';
+    } else if (edited) next = { ...stored, remote: { ...stored.remote, conflict: base } };
   }
-  await install(next);
-  home();
+  if (next !== h) await install(next);
+  if (next.remote!.conflict) return resolveView();
+  modal.close();
+  if (message) host.notify(message);
 }
-function heading(title: string) {
+export const showArticles = () => open(list, 'Loading articles…');
+export const refreshArticle = () => open(() => openArticle(attached(get()).base.id));
+export async function discardEdits() {
+  const h = get();
+  const { base } = attached(h);
+  const html = base.fields.contents;
+  const repaint = html !== current(h);
+  await install(
+    commit(
+      h,
+      h.generation,
+      [{ op: 'replaceDocument', html }],
+      'You',
+      'Discard local edits',
+      metadataOf(base.fields),
+    ),
+    repaint,
+  );
+  host.notify('Back to draft r' + base.head + '. Undo returns your edits.');
+}
+
+function heading(title: string, detail = '') {
   panel.replaceChildren();
-  $('#server-dialog').classList.remove('review');
-  add('h2', title);
-  add('p', (library ? library.account + ' · ' : '') + origin);
+  modal.classList.remove('review', 'wide');
+  $('#server-error').textContent = '';
+  add('h2', title).id = 'server-title';
+  if (detail) add('p', detail);
   if (library?.warning) add('p', library.warning);
 }
 function signIn() {
-  heading('Connect to Django');
-  add('p', 'Sign in in your browser and approve LT Studio. Your password stays on the website.');
-  action(
-    'Sign in with Light Tracer',
-    async () => {
-      library = (await send({ op: 'login' })).library;
-      await home();
-      if (get().remote) await install(get());
-    },
-    panel,
-    true,
-  );
+  library = undefined;
+  heading('Sign in to ' + site());
+  add('p', 'Approve LT Studio in your browser. Your password stays on the website.');
+  const login = add('button', 'Sign in with Light Tracer');
+  login.className = 'primary';
+  login.onclick = () =>
+    run(
+      async () => {
+        library = (await send({ op: 'login' })).library;
+        if (get().remote) await install(get());
+        await resume();
+      },
+      'Finish signing in in your browser. LT Studio continues on its own.',
+      true,
+    );
 }
 async function list() {
-  library = (await send({ op: 'list' })).library;
-  heading('Articles');
+  library = (await send({ op: 'list' })).library!;
+  heading('Articles', library.account + ' · ' + site());
   const row = add('div');
   row.className = 'row';
   action('New article', create, row, true);
-  action(
-    'Sign out',
-    async () => {
-      await send({ op: 'logout' });
-      library = undefined;
-      signIn();
-    },
-    row,
-  );
   action(
     'Local sample',
     async () => {
@@ -294,36 +402,64 @@ async function list() {
     },
     row,
   );
+  action(
+    'Sign out',
+    async () => {
+      await send({ op: 'logout' });
+      resume = list;
+      signIn();
+    },
+    row,
+  );
 
   const filter = add('input');
+  filter.type = 'search';
   filter.placeholder = 'Search by title or slug';
+  filter.setAttribute('aria-label', 'Search articles');
   const results = add('div');
   results.className = 'articles';
+  const now = get().remote;
   const draw = () => {
     results.replaceChildren();
+    const query = filter.value.trim().toLowerCase();
     for (const item of library!.articles) {
-      if (!(item.title + ' ' + item.slug).toLowerCase().includes(filter.value.toLowerCase())) continue;
+      if (!(item.title + ' ' + item.slug).toLowerCase().includes(query)) continue;
       const b = action(item.title, () => openArticle(item.id), results);
+      const open = now?.base.id === item.id && now.origin === host.origin;
+      if (open) b.setAttribute('aria-current', 'true');
+      const visible = { published: 'Listed', unlisted: 'Unlisted', draft: 'Not public' }[
+        item.visibility
+      ];
+      const waiting = item.visibility !== 'draft' && item.live !== item.head;
       add(
         'small',
-        item.visibility + ' · r' + item.head + (item.live !== item.head ? ' · unpublished changes' : ''),
+        [open && 'Open now', visible, 'r' + item.head, waiting && 'draft is newer than the live page']
+          .filter(Boolean)
+          .join(' · '),
         b,
       );
+    }
+    if (results.childElementCount) return;
+    if (!query) add('p', 'No articles yet. Create the first one.', results);
+    else {
+      add('p', 'No articles match “' + filter.value.trim() + '”.', results);
+      add('button', 'Clear search', results).onclick = () => {
+        filter.value = '';
+        draw();
+        filter.focus();
+      };
     }
   };
   filter.oninput = draw;
   draw();
 }
-function input(label: string, value: string, parent = panel) {
-  const l = add('label', label, parent);
-  const field = add('input', '', l);
-  field.value = value;
-  return field;
+function input(label: string) {
+  return add('input', '', add('label', label));
 }
 function create() {
-  heading('New article');
-  const title = input('Title', ''),
-    slug = input('URL slug', '');
+  heading('New article', 'Only the team sees it until you publish.');
+  const title = input('Title'),
+    slug = input('URL slug');
   title.oninput = () =>
     (slug.value = title.value
       .toLowerCase()
@@ -352,190 +488,317 @@ function create() {
   );
   action('Back', list);
 }
-function home() {
-  const h = get();
-  if (!h.remote || h.remote.origin !== origin) {
-    return list();
+
+// The first Studio save closes the old editing paths for good, so it needs consent.
+async function adopts({ base }: { base: Version }) {
+  return (
+    !!base.head ||
+    base.live !== 0 ||
+    (await ask(
+      'Move this article to LT Studio?',
+      'This is its first save here. The legacy web editor and push_blog_post will stop accepting edits for it. The public page does not change.',
+      'Save draft',
+    ))
+  );
+}
+// Nothing may change locally until the server answers, or its revision would look foreign.
+async function store() {
+  saving = true;
+  for (const part of document.querySelectorAll<HTMLElement>('header, main')) part.inert = true;
+  serverStatus();
+  try {
+    return await saveDraft(get());
+  } finally {
+    saving = false;
+    for (const part of document.querySelectorAll<HTMLElement>('header, main')) part.inert = false;
+    serverStatus();
   }
-  const r = h.remote,
-    base = r.base;
-  heading(r.fields.title);
-  add('strong', '/blog/' + base.slug + '/');
+}
+export async function save() {
+  if (saving || modal.open || !host.settle()) return;
+  const h = get();
+  if (!h.remote) return host.notify('Saved on this computer. The local sample has no server draft.');
+  if (h.remote.conflict) return open(resolveView);
+  if (!dirty(h)) return host.notify('Everything is already saved as draft r' + h.remote.base.head + '.');
+  try {
+    if (!(await adopts(attached(h)))) return;
+    const { server } = await store();
+    host.notify(
+      'Saved as draft r' +
+        server!.head +
+        '.' +
+        (live(attached(get()).base) ? ' The live page is unchanged.' : ''),
+    );
+  } catch (e) {
+    if (signedOut(e)) {
+      open(signIn);
+      resume = () => {
+        modal.close();
+        void save();
+      };
+    } else if (get().remote?.conflict) open(resolveView);
+    else host.notify('Not saved. ' + reason(e));
+  }
+}
+
+function resolveView() {
+  const h = get();
+  const { base, conflict: server } = attached(h);
+  if (!server) return modal.close();
+  const mine = local(h);
+  heading(
+    'Combine your edits with r' + server.head,
+    'Someone saved r' + server.head + ' while you were editing r' + base.head + '. Nothing is lost yet.',
+  );
+  modal.classList.add('wide');
+  const parts: [keyof Fields, (string | Clash)[]][] = metadataKeys.map((key) => [
+    key,
+    [mergeValue(base.fields[key], mine[key], server.fields[key])],
+  ]);
+  parts.push(['contents', mergeText(base.fields.contents, mine.contents, server.fields.contents)]);
+  const clashes = parts.flatMap(([key, list]) =>
+    list.filter((p): p is Clash => typeof p !== 'string').map((clash) => ({ key, clash })),
+  );
+  const choices = new Map<Clash, Choice>();
+  const box = add('div');
+  box.className = 'conflict';
   add(
     'p',
-    base.visibility +
-      ' · ' +
-      (base.live === null ? 'No live version' : 'Live r' + base.live) +
-      ' · Draft r' +
-      base.head +
-      (dirty(h) ? ' · Local changes' : ''),
+    clashes.length
+      ? 'Edits in different places are combined already. Choose a version for ' +
+          (clashes.length === 1 ? 'the place' : clashes.length + ' places') +
+          ' you both changed.'
+      : 'You edited different places, so both sets of changes fit together.',
+    box,
   );
-  if (r.conflict) {
-    add('h2', 'Conflict with r' + r.conflict.head);
-    add(
-      'p',
-      'Close this panel and ask the agent to run page_conflict and page_resolve. Review the merged draft before saving.',
-    );
-    const describe = ({ contents, ...meta }: Fields) => JSON.stringify(meta, null, 2) + '\n' + contents;
-    add(
-      'pre',
-      createPatch(
-        'local → server',
-        describe(local(h)),
-        describe(r.conflict.fields),
-        undefined,
-        undefined,
-        { context: 1 },
-      ),
-    );
-    action('Use server version', async () => {
-      if (!confirm('Replace local edits with the server version?')) return;
-      const next = commit(
-        h,
-        h.generation,
-        [{ op: 'replaceDocument', html: r.conflict!.fields.contents }],
-        'You',
-        'Use server version',
-      );
-      await install(adapt(next, r.conflict!));
-      home();
-    });
-  } else {
-    const labels = {
-      title: 'Card title',
-      description: 'Description',
-      tags: 'Tags',
-      preview_image: 'Cover URL',
-      meta_title: 'SEO title',
-      meta_description: 'SEO description',
-    };
-    const fields = local(h);
-    const controls = add('div');
-    controls.className = 'metadata';
-    const save = action(
-      'Save draft',
-      async () => {
-        await saveDraft(get());
-        home();
-      },
-      panel,
-      true,
-    );
-    const review = action('Server preview & visibility', () => showReview(get()));
-    review.disabled = dirty(h);
-    for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
-      const el = input(labels[key], fields[key], controls);
-      el.oninput = () => {
-        fields[key] = el.value;
-        review.disabled = !equal(fields, base.fields);
+  const radios: HTMLInputElement[] = [];
+  const names = { mine: 'Yours', server: 'Server · r' + server.head, both: 'Both, yours first' };
+  clashes.forEach(({ key, clash }, index) => {
+    const group = add('fieldset', '', box);
+    add('legend', key === 'contents' ? 'Article HTML · line ' + clash.line : fieldNames[key], group);
+    const diff = diffWordsWithSpace(clash.mine, clash.server, { maxEditLength: 300, timeout: 50 });
+    for (const choice of ['mine', 'server', 'both'] as const) {
+      if (choice === 'both' && (key !== 'contents' || !clash.mine || !clash.server)) continue;
+      const label = add('label', '', group);
+      const radio = add('input', '', label);
+      radio.type = 'radio';
+      radio.name = 'clash-' + index;
+      radio.value = choice;
+      radio.onchange = () => {
+        choices.set(clash, choice);
+        apply.disabled = choices.size < clashes.length;
       };
-      el.onchange = async () => {
-        const now = get();
-        await install({ ...now, remote: { ...attached(now), fields: { ...fields } } }, false);
-      };
+      radios.push(radio);
+      add('strong', names[choice], label);
+      if (choice === 'both') continue;
+      const text = add('pre', '', label);
+      if (!clash[choice]) text.textContent = key === 'contents' ? '(removed)' : '(empty)';
+      else if (!diff) text.textContent = clash[choice];
+      else
+        for (const part of diff) {
+          if (choice === 'mine' ? part.added : part.removed) continue;
+          if (part.added || part.removed) add('mark', part.value, text);
+          else text.append(part.value);
+        }
     }
-    save.title = 'Only a release changes the public page.';
-    if (!base.head && base.live === 0)
-      add(
-        'p',
-        'Saving changes moves this article to LT Studio. The legacy web editor and push_blog_post will stop accepting edits for it.',
-      );
+  });
+  if (clashes.length > 1) {
+    const all = add('div', '', box);
+    all.className = 'row';
+    for (const choice of ['mine', 'server'] as const)
+      add('button', choice === 'mine' ? 'Choose all mine' : 'Choose all from server', all).onclick =
+        () => {
+          for (const radio of radios) if (radio.value === choice) radio.click();
+        };
   }
   const row = add('div');
   row.className = 'row';
-  action('All articles', list, row);
-  action('Refresh from server', () => openArticle(base.id), row);
+  const apply = action(
+    'Combine and check',
+    async () => {
+      const merged = Object.fromEntries(
+        parts.map(([key, list]) => [
+          key,
+          list.map((p) => (typeof p === 'string' ? p : decide(p, choices.get(p)!))).join(''),
+        ]),
+      ) as Fields;
+      await resolveConflict(h, merged, 'You');
+      modal.close();
+      host.notify('Combined with r' + server.head + '. Check the article, then save the draft.');
+    },
+    row,
+    true,
+  );
+  apply.disabled = !!clashes.length;
+  const drop = add('button', 'Drop my edits…', row);
+  drop.className = 'danger';
+  drop.onclick = async () => {
+    const agreed = await ask(
+      'Drop your edits?',
+      'The article becomes exactly r' + server.head + ' from the server. Undo returns your text.',
+      'Drop my edits',
+      true,
+    );
+    if (!agreed) return;
+    await run(async () => {
+      verify(h);
+      await resolveConflict(h, server.fields, 'You');
+      modal.close();
+      host.notify('Now at draft r' + server.head + '.');
+    });
+  };
 }
-async function showReview(h: History) {
-  verify(h);
-  const { base } = attached(h);
+
+export function showPublish() {
+  if (saving || !host.settle()) return;
+  open(publishView, 'Preparing the site preview…');
+}
+async function publishView(): Promise<void> {
+  const h = get();
+  const { base, conflict } = attached(h);
+  if (conflict) return resolveView();
+  if (dirty(h)) {
+    heading(
+      'Save your edits first',
+      'The site preview and publishing use the draft on the server. Your latest edits are only on this computer.',
+    );
+    const row = add('div');
+    row.className = 'row';
+    add('button', 'Cancel', row).onclick = () => modal.close();
+    action(
+      'Save draft and continue',
+      async () => {
+        if (!(await adopts(attached(get())))) return;
+        await store();
+        await publishView();
+      },
+      row,
+      true,
+    );
+    return;
+  }
+  library ??= (await send({ op: 'list' })).library!;
   const res = await send({ op: 'preview', id: base.id, etag: base.etag });
   if (res.conflict) return stale(h, res.conflict);
   const proof = res.review!;
-  heading('Review r' + base.head + ' · /blog/' + base.slug + '/');
+  const url = host.origin + '/blog/' + base.slug + '/';
+  const isLive = live(base);
+  heading(
+    'Draft r' + base.head + ' as it looks on the site',
+    '/blog/' +
+      base.slug +
+      '/ · ' +
+      (!isLive
+        ? 'Not public'
+        : (base.live === base.head ? 'This draft is live' : 'Readers see r' + base.live) +
+          (base.visibility === 'unlisted' ? ', by link only' : ', listed in the blog')),
+  );
   modal.classList.add('review');
   const row = add('div');
   row.className = 'row';
-  action('Back', home, row);
   const iframe = add('iframe');
-  iframe.title = 'Django preview';
-  if (library?.publisher) {
-    const actions = add('div', '', row);
-    actions.className = 'row';
-    const select = add('select', '', actions);
-    for (const visibility of ['published', 'unlisted', 'draft'] as const) {
-      const option = add(
-        'option',
-        visibility === 'draft'
-          ? 'Draft · remove from site'
-          : visibility === 'unlisted'
-            ? 'Unlisted · anyone with link'
-            : 'Published · listed',
-        select,
-      );
-      option.value = visibility;
-      option.selected = base.visibility === visibility;
-    }
-    const release = action(
-      'Apply visibility',
-      async () => {
+  iframe.title = 'Site preview';
+  if (!library.publisher) {
+    add(
+      'p',
+      'Publishing needs the Blog Publishers role. Ask someone who has it to publish this draft.',
+      row,
+    );
+  } else {
+    let visibility = base.visibility === 'unlisted' ? 'unlisted' : 'published';
+    const audience = add('fieldset', '', row);
+    audience.className = 'audience';
+    add('legend', 'Who can find it', audience);
+    async function release(target: string, message: string) {
+      await run(async () => {
         verify(h);
-        if (
-          !confirm(
-            'Set /blog/' +
-              base.slug +
-              '/ to ' +
-              select.value +
-              ' using r' +
-              base.head +
-              ' on ' +
-              origin +
-              '?',
-          )
-        )
-          return;
         const reply = await send({
           op: 'release',
           id: base.id,
           etag: base.etag,
           fingerprint: proof.fingerprint,
-          visibility: select.value,
+          visibility: target,
         });
         if (reply.conflict) return stale(h, reply.conflict);
         await install(adapt(h, reply.article!), false);
-        home();
-      },
-      actions,
-      true,
-    );
-    release.disabled = true;
-    iframe.onload = () => (release.disabled = false);
+        modal.close();
+        host.notify(message);
+      }, 'Updating the site…');
+    }
+    if (isLive) {
+      const remove = add('button', 'Remove from site…', row);
+      remove.className = 'danger';
+      remove.onclick = async () => {
+        const agreed = await ask(
+          'Remove the page from ' + site() + '?',
+          url +
+            ' stops opening for everyone, old links included. The draft stays here, so you can publish it again.',
+          'Remove from site',
+          true,
+        );
+        if (agreed) await release('draft', 'Removed from the site. The draft is kept.');
+      };
+    }
+    const publish = add('button', '', row);
+    publish.className = 'primary';
+    let loaded = false;
+    const same = () => isLive && base.live === base.head && visibility === base.visibility;
+    const sync = () => {
+      publish.textContent = same()
+        ? 'r' + base.head + ' is live'
+        : isLive && base.live === base.head
+          ? 'Change visibility…'
+          : 'Publish r' + base.head + '…';
+      publish.disabled = !loaded || same();
+    };
+    for (const [value, name] of [
+      ['published', 'Everyone, listed in the blog'],
+      ['unlisted', 'Anyone with the link'],
+    ]) {
+      const label = add('label', '', audience);
+      const radio = add('input', '', label);
+      radio.type = 'radio';
+      radio.name = 'audience';
+      radio.value = value;
+      radio.checked = visibility === value;
+      label.append(name);
+      radio.onchange = () => {
+        visibility = value;
+        sync();
+      };
+    }
+    publish.onclick = async () => {
+      const target = visibility;
+      const agreed = await ask(
+        (base.live === base.head && isLive ? 'Change visibility of r' : 'Publish r') + base.head + '?',
+        url +
+          (isLive && base.live !== base.head
+            ? ' switches from r' + base.live + ' to r' + base.head
+            : ' shows r' + base.head) +
+          ' right away. ' +
+          (target === 'published'
+            ? 'It is listed in the blog.'
+            : 'It opens by link and is not listed in the blog.'),
+        'Publish',
+      );
+      if (agreed) await release(target, 'r' + base.head + ' is live at ' + url);
+    };
+    iframe.onload = () => {
+      loaded = true;
+      sync();
+    };
+    sync();
   }
   setServerPreview(iframe, proof.html);
 }
-export function setupServer(
-  site: string,
-  read: () => History,
-  write: (h: History, repaint: boolean) => Promise<void>,
-) {
-  origin = site;
-  get = read;
-  set = write;
-  button('#server').onclick = () => {
-    modal.showModal();
-    run(async () => {
-      try {
-        library = (await send({ op: 'list' })).library;
-        await home();
-      } catch (error) {
-        library = undefined;
-        signIn();
-        if (error instanceof Error && !error.message.includes('Sign in with the Server button'))
-          $('#server-error').textContent = error.message;
-      }
-    });
-  };
+
+export function setupServer(options: Host) {
+  host = options;
+  button('#articles').onclick = showArticles;
+  button('#save').onclick = () => void save();
+  button('#publish').onclick = showPublish;
   button('#server-close').onclick = () => modal.close();
+  button('#server-cancel').onclick = () => void api.remote({ op: 'cancelLogin' });
   modal.onclose = () => {
     if (running) void api.remote({ op: 'cancelLogin' });
   };
