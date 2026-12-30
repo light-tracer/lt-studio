@@ -3,7 +3,7 @@ import { launchStudio } from './launch.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { request } from 'playwright-core';
@@ -212,6 +212,85 @@ try {
   assert.equal((await slides()).at(-1), 'test');
   await page.click('#gallery-add');
   await message.getByText('already in the draft').waitFor();
+  await page.click('#gallery-undo');
+
+  // The file behind a slide opens in the browser and downloads unchanged.
+  const about = page.locator('.gallery-file small');
+  await card('ring').click();
+  await about.getByText(/^PNG · 1200 × 800 · .+ · on the site now$/).waitFor();
+  const file = (await call('gallery_read')).items.find((i) => i.name === 'ring').file;
+  await app.evaluate(() => (globalThis.approval = undefined));
+  await click('Open file');
+  await page.waitForFunction(() => !document.querySelector('#gallery-dialog[aria-busy]'));
+  assert.equal(await app.evaluate(() => globalThis.approval), file);
+  const target = join(dir, 'downloaded.png');
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async (_, options) => {
+      globalThis.suggested = options.defaultPath;
+      return { canceled: false, filePath };
+    };
+  }, target);
+  await click('Download…');
+  await message.getByText('Saved to').waitFor();
+  const source = await (await http.get(file)).body();
+  assert.ok(readFileSync(target).equals(source));
+  assert.match(await app.evaluate(() => globalThis.suggested), /ring.*\.png$/);
+
+  // WebP: compare, scale down, take it, undo it, publish it and still go back.
+  const ready = () => page.waitForFunction(() => !document.querySelector('#webp-use').disabled);
+  await click('Convert to WebP…');
+  await ready();
+  await assert.rejects(call('gallery_read'), /busy/);
+  await page.click('#webp-cancel');
+  await status.getByText('No unpublished changes').waitFor();
+  await click('Convert to WebP…');
+  await ready();
+  await page.locator('#webp-size').selectOption('custom');
+  await page.locator('#webp-width').fill('600');
+  await page.locator('#webp-quality').fill('70');
+  await page.locator('#webp-stats').getByText('600 × 400 instead of 1200 × 800').waitFor();
+  await page.click('#webp-use');
+  await message.getByText('WebP is in the draft').waitFor();
+  await about.getByText(/^WEBP · 600 × 400 · .+ · not published yet$/).waitFor();
+  await page.click('#gallery-undo');
+  await status.getByText('No unpublished changes').waitFor();
+  await page.click('#gallery-redo');
+  await page.click('#gallery-publish');
+  await page.click('#confirm-ok');
+  await message.getByText('The homepage gallery now has 4').waitFor();
+  const converted = (await live()).find((i) => i.name === 'ring');
+  assert.match(converted.src, /\.webp$/);
+  assert.equal(converted.alt, 'Gold ring on sand');
+  await page.reload();
+  await page.locator('.heading').first().waitFor();
+  await page.click('#gallery');
+  await card('ring').click();
+  await click('Return original PNG');
+  await about.getByText(/^PNG · 1200 × 800/).waitFor();
+  assert.equal((await call('gallery_read')).items.find((i) => i.name === 'ring').file, file);
+
+  // The agent has the same conversion and the same way back.
+  let state = await call('gallery_read');
+  const { key } = state.items.find((i) => i.name === 'watch');
+  const preview = await call('gallery_webp', {
+    version: state.version,
+    key,
+    quality: 60,
+    preview: true,
+  });
+  assert.deepEqual([preview.applied, preview.to.width, preview.image.type], [false, 1200, 'image']);
+  assert.equal((await call('gallery_read')).version, state.version);
+  const webp = await call('gallery_webp', { version: state.version, key, width: 800 });
+  assert.deepEqual([webp.to.width, webp.to.height], [800, 533]);
+  await assert.rejects(call('gallery_webp', { version: state.version, key }), /Stale/);
+  state = await call('gallery_read');
+  assert.equal(state.items.find((i) => i.name === 'watch').original, 'PNG');
+  await call('gallery_apply', {
+    version: state.version,
+    label: 'Return the original',
+    operations: [{ op: 'return', key: webp.key }],
+  });
+  assert.ok((await call('gallery_read')).items.some((i) => i.key === key));
   console.log('Gallery: Django + Electron + MCP OK');
 } finally {
   await client.close();

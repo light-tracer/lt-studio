@@ -19,7 +19,9 @@ export interface Request {
   format?: string;
   version?: number;
   key?: string;
-  galleryOperations?: import('./gallery.js').GalleryOperation<{ path: string }>[];
+  quality?: number;
+  preview?: boolean;
+  galleryOperations?: import('./gallery.js').GalleryOperation<{ path: string }, unknown>[];
 }
 export interface Bootstrap {
   history: History;
@@ -37,6 +39,10 @@ export interface Bridge {
   loadGallery(): import('./remote.js').GalleryDraft | null;
   storeGallery(draft: import('./remote.js').GalleryDraft): void;
   chooseImages(): Promise<(Asset & { name: string })[]>;
+  storeWebp(bytes: ArrayBuffer): Promise<string>;
+  openFile(src: string): Promise<void>;
+  // Resolves with the path, or nothing when the person cancels.
+  saveFile(src: string, name: string): Promise<string | undefined>;
 
   persist(history: History): void;
   choose(): Promise<Asset | undefined>;

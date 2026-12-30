@@ -40,7 +40,14 @@ export type GalleryItem = {
   thumb: string;
 };
 export type Gallery = { etag: string; publisher: boolean; items: GalleryItem[] };
-export type GalleryDraft = { version: number; base: Gallery; items: GalleryItem[] };
+export type GalleryFile = Pick<GalleryItem, 'key' | 'id' | 'src' | 'thumb'>;
+export type GalleryDraft = {
+  version: number;
+  base: Gallery;
+  items: GalleryItem[];
+  // What each converted image was made from, by the key of the converted one.
+  originals?: Record<string, GalleryFile>;
+};
 export type Command =
   | { op: 'gallery' }
   | { op: 'publishGallery'; etag: string; items: GalleryItem[] }

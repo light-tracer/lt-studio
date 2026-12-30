@@ -242,7 +242,7 @@ const position = z.number().int().min(1).describe('Slide position, starting at 1
 const galleryText = {
   name: z.string().min(1).max(150).optional().describe('Internal name, defaults to the file name'),
   alt: z.string().max(150).optional().describe('What the render shows. Must differ from the name'),
-  description: z.string().max(10000).optional().describe('Public caption on /web.html'),
+  description: z.string().max(10000).optional().describe('Public caption'),
 };
 const galleryFile = z.string().describe('Absolute path to a local JPEG, PNG or WebP');
 server.registerTool(
@@ -264,6 +264,9 @@ server.registerTool(
             }),
             z.object({ op: z.literal('update'), key: galleryKey, ...galleryText }),
             z.object({ op: z.literal('replace'), key: galleryKey, path: galleryFile }),
+            z
+              .object({ op: z.literal('return'), key: galleryKey })
+              .describe('Put back the original file of a converted image'),
             z.object({ op: z.literal('move'), key: galleryKey, position }),
             z.object({ op: z.literal('remove'), key: galleryKey }),
           ]),
@@ -272,6 +275,28 @@ server.registerTool(
     },
   },
   ({ operations, ...args }) => call({ name: 'galleryApply', ...args, galleryOperations: operations }),
+);
+server.registerTool(
+  'gallery_webp',
+  {
+    description:
+      'Convert one gallery image to WebP in the local draft as a single undo step. Returns sizes and a close-up of the area that changed most at 100%, the original on the left and WebP on the right. Use preview to compare qualities without changing the draft. Always encodes the first original. Does not publish.',
+    inputSchema: {
+      version: z.number().int().describe('version from gallery_read'),
+      key: galleryKey,
+      quality: z.number().int().min(1).max(95).optional().describe('Defaults to 82'),
+      width: z
+        .number()
+        .int()
+        .min(320)
+        .optional()
+        .describe(
+          'Scale down to this width in pixels, keeping proportions. Never enlarges. A slide is at most 1184 × 640 CSS pixels, so 2368 × 1280 covers dense screens',
+        ),
+      preview: z.boolean().optional().describe('Only compare'),
+    },
+  },
+  (args) => call({ name: 'galleryWebp', ...args }),
 );
 connect();
 process.stdin.on('end', () => client?.destroy());

@@ -20,6 +20,9 @@ const api: Bridge = {
     const files: { url: string; name: string }[] = await ipcRenderer.invoke('choose-images');
     return Promise.all(files.map(async ({ url, name }) => ({ ...(await dimensions(url)), name })));
   },
+  storeWebp: (bytes) => ipcRenderer.invoke('store-webp', bytes),
+  openFile: (src) => ipcRenderer.invoke('open-file', src),
+  saveFile: (src, name) => ipcRenderer.invoke('save-file', src, name),
   open: () => ipcRenderer.sendSync('open'),
   persist: (h) => {
     const err = ipcRenderer.sendSync('persist', h);

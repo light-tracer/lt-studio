@@ -1,11 +1,11 @@
 import updater from 'electron-updater';
 import { updates } from './updates.js';
 import { media, origin, remote } from './backend.js';
-import { app, BrowserWindow, dialog, protocol, ipcMain, net, clipboard } from 'electron';
+import { app, BrowserWindow, dialog, protocol, ipcMain, net, clipboard, shell } from 'electron';
 import { createServer, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, extname, resolve, sep, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
@@ -126,15 +126,52 @@ ipcMain.on('persist', (event, h: History) => {
   }
 });
 ipcMain.on('copy', (_, text) => clipboard.writeText(text));
-async function importFile(path: string) {
-  const ext = extname(path).toLowerCase();
-  if (!isAbsolute(path) || !['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext))
-    throw Error('Choose a local JPEG, PNG, GIF or WebP file');
-  const bytes = await readFile(path);
+async function store(bytes: Buffer, ext: string) {
   const name = createHash('sha256').update(bytes).digest('hex') + ext;
   await writeFile(join(work, 'uploads', name), bytes);
   return '/uploads/' + name;
 }
+async function importFile(path: string) {
+  const ext = extname(path).toLowerCase();
+  if (!isAbsolute(path) || !['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext))
+    throw Error('Choose a local JPEG, PNG, GIF or WebP file');
+  return store(await readFile(path), ext);
+}
+ipcMain.handle('store-webp', (_, data: ArrayBuffer) => {
+  const bytes = Buffer.from(data);
+  if (bytes.toString('latin1', 0, 4) + bytes.toString('latin1', 8, 12) !== 'RIFFWEBP')
+    throw Error('Not a WebP image');
+  return store(bytes, '.webp');
+});
+// Only image files of this site and local uploads. The path goes to the system or to disk.
+function imagePath(src: unknown) {
+  const { pathname } = new URL(String(src), origin);
+  if (!/^\/(media\/(?:[\w.-]+\/)*|uploads\/)[\w.-]+\.(jpe?g|png|webp|gif)$/i.test(pathname))
+    throw Error('Not an image file');
+  return pathname;
+}
+ipcMain.handle('open-file', async (_, src) => {
+  const path = imagePath(src);
+  if (!path.startsWith('/uploads/')) return shell.openExternal(origin + path);
+  const error = await shell.openPath(join(work, path));
+  if (error) throw Error(error);
+});
+ipcMain.handle('save-file', async (_, src, name: string) => {
+  const path = imagePath(src);
+  const extension = extname(path);
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    defaultPath: join(app.getPath('downloads'), name.replace(/[^\p{L}\p{N} ._-]+/gu, '-') + extension),
+    filters: [{ name: extension.slice(1).toUpperCase(), extensions: [extension.slice(1)] }],
+  });
+  if (canceled || !filePath) return;
+  if (path.startsWith('/uploads/')) await copyFile(join(work, path), filePath);
+  else {
+    const response = await media(path.slice(1), null);
+    if (!response.ok) throw Error('Could not download the image (' + response.status + ').');
+    await writeFile(filePath, Buffer.from(await response.arrayBuffer()));
+  }
+  return filePath;
+});
 ipcMain.handle('import', (_, path) => importFile(path));
 ipcMain.handle('choose', async () => {
   const { filePaths } = await dialog.showOpenDialog(win, {

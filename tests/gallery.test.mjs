@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  adoptOriginals,
   adoptPublished,
   applyGallery,
   describeChanges,
   galleryChanges,
   mergeGallery,
   needsAlt,
+  rememberOriginal,
   titleOf,
 } from '../dist/gallery.js';
 
@@ -86,4 +88,30 @@ test('undo steps from before publishing point at the published image', () => {
   const published = { etag: '', publisher: true, items: [...base, item(7)] };
   const [first] = adoptPublished([sent[4]], sent, published);
   assert.deepEqual([first.key, first.id, first.src, first.name], ['7', 7, '/media/7.png', 'ring']);
+});
+
+test('a converted image keeps the way back to its first original, also after publishing', () => {
+  const webp = (letter) => '/uploads/' + letter.repeat(64) + '.webp';
+  const convert = (items, from, key, letter) => {
+    const next = applyGallery(items, [{ op: 'replace', key, url: webp(letter), name: 'x' }]);
+    const to = next.find((i) => i.src === webp(letter));
+    return [
+      next,
+      rememberOriginal(
+        from,
+        items.find((i) => i.key === key),
+        to.key,
+      ),
+      to.key,
+    ];
+  };
+  const [first, once, a] = convert(base, {}, '2', 'b');
+  const [second, twice, b] = convert(first, once, a, 'c');
+  assert.equal(twice[b].src, '/media/2.png');
+  const published = { items: second.map((i, n) => ({ ...i, key: String(n + 10), id: n + 10 })) };
+  const kept = adoptOriginals(twice, second, published);
+  assert.equal(kept['11'].key, '2');
+  const back = applyGallery(published.items, [{ op: 'return', key: '11', file: kept['11'] }]);
+  assert.deepEqual([back[1].id, back[1].src, back[1].alt], [2, '/media/2.png', 'Alt 2']);
+  assert.throws(() => applyGallery(back, [{ op: 'return', key: '10', file: kept['11'] }]), /already/);
 });

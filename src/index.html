@@ -175,6 +175,55 @@
         <button id="gallery-publish" class="primary" disabled>Publish to homepage…</button>
       </div>
     </dialog>
+    <dialog id="webp-dialog" aria-labelledby="webp-title">
+      <div class="row">
+        <h2 id="webp-title"></h2>
+        <button id="webp-close" title="Close" aria-label="Close comparison">
+          <i data-icon="X"></i>
+        </button>
+      </div>
+      <div class="webp-body">
+        <div>
+          <div class="webp-view">
+            <canvas
+              id="webp-stage"
+              tabindex="0"
+              role="img"
+              aria-label="Close-up. The original is on the left, WebP on the right. Arrow keys move the view."
+            ></canvas>
+            <span id="webp-before"></span><span id="webp-after"></span>
+          </div>
+          <input
+            id="webp-split"
+            type="range"
+            min="0"
+            max="100"
+            step="any"
+            aria-label="Boundary between the original and WebP"
+          />
+        </div>
+        <div class="webp-controls">
+          <canvas id="webp-map" aria-hidden="true"></canvas>
+          <button id="webp-changed">Show the most changed area</button>
+          <div class="webp-zoom" role="group" aria-label="Zoom">
+            <button data-webp-zoom="1">100%</button>
+            <button data-webp-zoom="2">200%</button>
+            <button data-webp-zoom="4">400%</button>
+          </div>
+          <label for="webp-quality">Quality <output id="webp-quality-value"></output></label>
+          <input id="webp-quality" type="range" min="40" max="95" />
+          <label for="webp-size">Size</label>
+          <select id="webp-size"></select>
+          <input id="webp-width" type="number" aria-label="Width in pixels" hidden />
+          <p id="webp-stats" role="status"></p>
+        </div>
+      </div>
+      <div class="row">
+        <p>Drag the image to look around. Drag the line to compare.</p>
+        <button id="webp-cancel">Keep original</button>
+        <button id="webp-use" class="primary" disabled>Use WebP in draft</button>
+      </div>
+    </dialog>
     <dialog
       id="confirm"
       role="alertdialog"

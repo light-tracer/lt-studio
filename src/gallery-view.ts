@@ -1,4 +1,5 @@
 import {
+  adoptOriginals,
   adoptPublished,
   applyGallery,
   describeChanges,
@@ -6,14 +7,25 @@ import {
   imageFile,
   mergeGallery,
   needsAlt,
+  rememberOriginal,
   textFields,
   textLimits,
   titleOf,
   type GalleryOperation,
 } from './gallery.js';
 import { ask } from './confirm.js';
+import {
+  closeUp,
+  compareWebp,
+  defaultQuality,
+  encodeWebp,
+  kind,
+  loadPicture,
+  saving,
+  weight,
+} from './gallery-webp.js';
 import type { Request } from './bridge.js';
-import type { Command, Gallery, GalleryDraft, GalleryItem } from './remote.js';
+import type { Command, Gallery, GalleryDraft, GalleryFile, GalleryItem } from './remote.js';
 
 const api = window.studio;
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
@@ -63,14 +75,16 @@ function store(next: GalleryDraft) {
   api.storeGallery(next);
   draft = next;
 }
-function setItems(items: GalleryItem[], base = draft!.base) {
-  store({ version: draft!.version + 1, base, items });
+const originals = () => draft!.originals || {};
+const originalOf = (item: GalleryItem): GalleryFile | undefined => originals()[item.key];
+function setItems(items: GalleryItem[], base = draft!.base, from = originals()) {
+  store({ version: draft!.version + 1, base, items, originals: from });
 }
-function change(operations: GalleryOperation[]) {
+function change(operations: GalleryOperation[], from = originals()) {
   const before = draft!.items;
   const items = applyGallery(before, operations);
   if (JSON.stringify(items) === JSON.stringify(before)) return false;
-  setItems(items);
+  setItems(items, draft!.base, from);
   past.push(before);
   future = [];
   return true;
@@ -186,6 +200,31 @@ function drawDetails() {
   const picture = add(details, 'img');
   picture.src = item.src;
   picture.alt = item.alt;
+  const file = add(details, 'div', '', 'gallery-file');
+  const about = add(file, 'small', kind(item.src));
+  void describeFile(item).then((text) => (about.textContent = text));
+  const tools = add(file, 'div', '', 'row');
+  const open = add(tools, 'button', 'Open file');
+  open.title =
+    item.id === null ? 'Open in the default image app' : 'Open the published file in the browser';
+  open.onclick = () => run(() => api.openFile(item.src));
+  add(tools, 'button', 'Download…').onclick = () =>
+    run(async () => {
+      const path = await api.saveFile(item.src, titleOf(item.id === null ? item.name : item.src));
+      if (path) say('Saved to ' + path);
+    });
+  const source = originalOf(item);
+  const convert = add(tools, 'button', source ? 'Adjust WebP…' : 'Convert to WebP…');
+  convert.onclick = () => void toWebp(key);
+  if (source) {
+    const back = add(tools, 'button', 'Return original ' + kind(source.src));
+    back.onclick = () => {
+      if (!edit([{ op: 'return', key, file: source }])) return;
+      selected = source.key;
+      draw();
+      say('The original ' + kind(source.src) + ' is back in the draft.');
+    };
+  }
   const field = (label: string, tag: 'input' | 'textarea', value: string, hint: string) => {
     const wrapper = add(details, 'label', label);
     const el = add(wrapper, tag);
@@ -236,6 +275,55 @@ function drawDetails() {
     cards.get(selected)?.querySelector('button')!.focus();
     say('Removed ' + item.name + ' from the draft. Undo brings it back.');
   };
+}
+const weights = new Map<string, number>();
+async function describeFile(item: GalleryItem) {
+  const { src } = item;
+  const place =
+    item.id === null
+      ? 'not published yet'
+      : draft!.base.items.some((other) => other.key === item.key)
+        ? 'on the site now'
+        : 'not in the live gallery';
+  try {
+    const image = new Image();
+    image.src = src;
+    if (!weights.has(src)) weights.set(src, (await (await fetch(src)).blob()).size);
+    await image.decode();
+    const box = image.naturalWidth + ' × ' + image.naturalHeight;
+    return [kind(src), box, weight(weights.get(src)!), place].join(' · ');
+  } catch {
+    return kind(src) + ' · could not be loaded';
+  }
+}
+// Always encodes the first original, so adjusting never compounds the loss.
+function useWebp(item: GalleryItem, url: string) {
+  const key = applyGallery([item], [{ op: 'replace', key: item.key, url, name: item.name }])[0].key;
+  return change(
+    [{ op: 'replace', key: item.key, url, name: item.name }],
+    rememberOriginal(originals(), item, key),
+  )
+    ? key
+    : item.key;
+}
+async function toWebp(key: string) {
+  await run(async () => {
+    const item = itemOf(key)!;
+    const chosen = await compareWebp(item.name, (originalOf(item) || item).src);
+    if (!chosen) return;
+    const url = await api.storeWebp(await chosen.blob.arrayBuffer());
+    if (url === item.src) return;
+    selected = useWebp(item, url);
+    say(
+      'WebP is in the draft: ' +
+        weight(chosen.before) +
+        ' → ' +
+        weight(chosen.after) +
+        '. Undo or “Return original” brings the old file back.' +
+        (needsAlt(item) ? ' Write alt text: a new file no longer gets it from the Webflow page.' : ''),
+    );
+  }, 'Loading the original…');
+  draw();
 }
 function draw() {
   drawBar();
@@ -355,7 +443,7 @@ async function publish() {
     const index = items.findIndex((item) => item.key === selected);
     past = [...past.map((s) => adoptPublished(s, items, published)), base.items];
     future = [];
-    setItems(published.items, published);
+    setItems(published.items, published, adoptOriginals(originals(), items, published));
     selected = published.items[index]?.key || '';
     draw();
     say('Published. The homepage gallery now has ' + published.items.length + ' images.');
@@ -372,6 +460,9 @@ function describe(item: GalleryItem, index: number) {
     description,
     new: id === null,
     needsAlt: needsAlt(item),
+    file: item.id === null ? 'local, not published' : new URL(item.src, origin).href,
+    format: kind(item.src),
+    ...(originalOf(item) ? { original: kind(originalOf(item)!.src) } : {}),
   };
 }
 function humanEditing() {
@@ -387,6 +478,45 @@ function state() {
     canPublish: base.publisher,
     unpublished: pending() ? galleryChanges(base.items, items) : null,
   };
+}
+async function convertForAgent(req: Request, stale: () => void) {
+  const item = itemOf(req.key!);
+  if (!item) throw Error('No gallery image ' + req.key + '. Read the gallery again.');
+  const source = originalOf(item) || item;
+  const percent = req.quality ?? defaultQuality;
+  const before = await loadPicture(source.src);
+  const after = await encodeWebp(before.bitmap, percent, req.width);
+  const report = {
+    from: {
+      format: kind(source.src),
+      bytes: before.bytes,
+      width: before.bitmap.width,
+      height: before.bitmap.height,
+    },
+    to: {
+      format: 'WEBP',
+      quality: percent,
+      bytes: after.bytes,
+      width: after.bitmap.width,
+      height: after.bitmap.height,
+    },
+    saving: saving(before.bytes, after.bytes),
+    png: closeUp(before.bitmap, after.bitmap),
+  };
+  if (req.preview) return { applied: false, ...report };
+  if (after.bytes >= before.bytes)
+    throw Error('WebP would be ' + report.saving + '. Lower the quality.');
+  const url = await api.storeWebp(await after.blob.arrayBuffer());
+  stale();
+  if (busy || humanEditing()) throw Error('Human edit in progress. Read again.');
+  const chosen = selected === item.key;
+  const key = url === item.src ? item.key : useWebp(item, url);
+  if (chosen) selected = key;
+  draw();
+  const text = 'MCP · Converted ' + item.name + ' to WebP';
+  if (modal.open) say(text);
+  else notify(text + '. Review it in Gallery.');
+  return { applied: true, key, needsAlt: needsAlt(item), version: draft!.version, ...report };
 }
 export async function serveGallery(req: Request) {
   // The draft must stay as the confirmation describes it.
@@ -431,8 +561,16 @@ export async function serveGallery(req: Request) {
       throw Error('Stale gallery version, current ' + draft!.version + '. Read again.');
   };
   stale();
+  if (req.name === 'galleryWebp') return convertForAgent(req, stale);
   const operations: GalleryOperation[] = [];
   for (const operation of req.galleryOperations!) {
+    if (operation.op === 'return') {
+      const item = itemOf(operation.key);
+      const file = item && originalOf(item);
+      if (!file) throw Error('Image ' + operation.key + ' has no original to return to.');
+      operations.push({ ...operation, file });
+      continue;
+    }
     if (!('path' in operation)) {
       operations.push(operation);
       continue;

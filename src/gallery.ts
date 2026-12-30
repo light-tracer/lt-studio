@@ -1,14 +1,15 @@
-import type { Gallery, GalleryItem } from './remote.js';
+import type { Gallery, GalleryFile, GalleryItem } from './remote.js';
 
 export const imageFile = /\.(png|jpe?g|webp)$/i;
 export const textFields = ['name', 'alt', 'description'] as const;
 export const textLimits = { name: 150, alt: 150, description: 10000 };
 export type GalleryText = Partial<Pick<GalleryItem, (typeof textFields)[number]>>;
 export type LocalImage = { url: string; name: string };
-export type GalleryOperation<Source = LocalImage> =
+export type GalleryOperation<Source = LocalImage, Original = { file: GalleryFile }> =
   | ({ op: 'add'; position?: number } & Source & GalleryText)
   | ({ op: 'replace'; key: string } & Source)
   | ({ op: 'update'; key: string } & GalleryText)
+  | ({ op: 'return'; key: string } & Original)
   | { op: 'move'; key: string; position: number }
   | { op: 'remove'; key: string };
 
@@ -71,6 +72,11 @@ export function applyGallery(items: GalleryItem[], operations: GalleryOperation[
     if (index < 0) throw Error('No gallery image ' + operation.key + '. Read the gallery again.');
     if (operation.op === 'update') next[index] = withText(next[index], operation);
     if (operation.op === 'replace') next[index] = { ...next[index], ...local(next, operation) };
+    if (operation.op === 'return') {
+      if (next.some((item) => item.key === operation.file.key))
+        throw Error('The original is already in the draft.');
+      next[index] = { ...next[index], ...operation.file };
+    }
     if (operation.op === 'remove') next.splice(index, 1);
     if (operation.op === 'move') insert(next.splice(index, 1)[0], operation.position);
   }
@@ -143,4 +149,25 @@ export function adoptPublished(snapshot: GalleryItem[], sent: GalleryItem[], pub
     const saved = item.id === null && ids.get(item.key);
     return saved ? { ...item, key: saved.key, id: saved.id, src: saved.src, thumb: saved.thumb } : item;
   });
+}
+
+export const fileOf = ({ key, id, src, thumb }: GalleryItem): GalleryFile => ({ key, id, src, thumb });
+type Originals = Record<string, GalleryFile>;
+// Converting twice still points to the first file.
+export function rememberOriginal(originals: Originals, from: GalleryItem, to: string): Originals {
+  return { ...originals, [to]: originals[from.key] || fileOf(from) };
+}
+// Published images get server keys, both the converted ones and their originals.
+export function adoptOriginals(
+  originals: Originals,
+  sent: GalleryItem[],
+  published: Gallery,
+): Originals {
+  const next = { ...originals };
+  sent.forEach((item, index) => {
+    const saved = published.items[index];
+    if (item.id === null && originals[item.key]) next[saved.key] = originals[item.key];
+    for (const [key, file] of Object.entries(next)) if (file.key === item.key) next[key] = fileOf(saved);
+  });
+  return next;
 }
