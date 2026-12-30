@@ -291,7 +291,7 @@ server.registerTool(
         .min(320)
         .optional()
         .describe(
-          'Scale down to this width in pixels, keeping proportions. Never enlarges. A slide is at most 1184 × 640 CSS pixels, so 2368 × 1280 covers dense screens',
+          'Scale down to this width in pixels, keeping proportions. Never enlarges. A slide is at most 1184 × 790 CSS pixels (3:2), so 2368 × 1580 covers dense screens',
         ),
       preview: z.boolean().optional().describe('Only compare'),
     },

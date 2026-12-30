@@ -9,7 +9,7 @@ const split = $<HTMLInputElement>('#webp-split');
 const use = $<HTMLButtonElement>('#webp-use');
 
 // The largest slide on the homepage, in CSS pixels.
-const slide = { width: 1184, height: 640 };
+const slide = { width: 1184, height: 790 };
 const smallest = 320;
 export const defaultQuality = 82;
 export type Picture = { bitmap: ImageBitmap; bytes: number };
